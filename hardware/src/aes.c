@@ -1,6 +1,7 @@
 #include "aes.h"
 #include "hc32_ll_aes_ex.h"
 #include "hc32_ll.h"
+#include "flash.h"
 #include <string.h>
 
 static int32_t efm_flash_write(
@@ -9,12 +10,8 @@ static int32_t efm_flash_write(
     uint32_t len
 );
 
-static uint8_t aes_current_iv[AES_IV_SIZE] = {
-    0x00, 0x01, 0x02, 0x03,
-    0x04, 0x05, 0x06, 0x07,
-    0x08, 0x09, 0x0A, 0x0B,
-    0x0C, 0x0D, 0x0E, 0x0F
-};
+static uint8_t aes_current_iv[AES_IV_SIZE] = {0};
+static const uint8_t kZeroIv[AES_IV_SIZE] = {0};  // memcmp 比较基准, 放 const 区省 RAM
 
 static int32_t efm_flash_write(
     uint32_t addr,
@@ -28,55 +25,68 @@ static int32_t efm_flash_write(
         return LL_ERR_ADDR_ALIGN;
     }
 
-    // 解锁外设寄存器(访问 CM_EFM 寄存器前必须调)
+    // 解锁 FAPRT (外设寄存器写保护) —— 必须在所有 CM_EFM 寄存器访问前调
     LL_PERIPH_WE(LL_PERIPH_EFM);
 
-    // 等 Flash0 和 Flash1 都 ready(双 Flash 架构)
+    // 等双 Flash 都 ready
     en_int_status_t flag0, flag1;
     do {
         flag0 = EFM_GetStatus(EFM_FLAG_RDY);
         flag1 = EFM_GetStatus(EFM_FLAG_RDY1);
     } while ((SET != flag0) || (SET != flag1));
 
-    // 解锁 Flash 写控制器(写 Flash 内容前必须调)
+    // 解锁 FWMC (Flash 写控制器)
     EFM_FWMC_Cmd(ENABLE);
 
+    // 关键: 关闭目标 sector 的 NWPRT 写保护
+    // Reset 后所有 sector 都是写保护 (NWPRT=0), 不调这步 EFM_Program 会被硬件静默丢弃!
+    uint32_t sector_num = addr / EFM_SECTOR_SIZE;
+    (void)EFM_SingleSectorOperateCmd(sector_num, ENABLE);
+
 #if 1
-    // 从 addr 开始读 len 字节, 必须全 0xFF 才允许写
+    // OTP 检查: 目标区域必须全 0xFF 才允许写
     const uint8_t *p = (const uint8_t *)addr;
     for (uint32_t i = 0U; i < len; i++) {
         if (p[i] != 0xFFU) {
-            // 区域已被写过, OTP 拒绝
-            EFM_FWMC_Cmd(DISABLE);       // 对称锁回
+            EFM_FWMC_Cmd(DISABLE);
+            (void)EFM_SingleSectorOperateCmd(sector_num, DISABLE);
             LL_PERIPH_WP(LL_PERIPH_EFM);
             return LL_ERR;
         }
     }
 #else
     // 擦除 target sector(8KB, 会把 addr 对齐到 sector 起始)
-    uint32_t sector_addr = addr & ~((uint32_t)EFM_SECTOR_SIZE - 1UL);
-    int32_t ret = EFM_SectorErase(sector_addr);
+    int32_t ret = FLASH_EraseSector(addr);
     if (LL_OK != ret) {
         EFM_FWMC_Cmd(DISABLE);
+        (void)EFM_SingleSectorOperateCmd(sector_num, DISABLE);
         LL_PERIPH_WP(LL_PERIPH_EFM);
         return ret;
     }
 #endif
-    // 写入(可以一次写任意字节数,内部按 word 处理)
-    int32_t ret = EFM_Program(addr, buf, len);
-    if (LL_OK != ret) {
-        EFM_FWMC_Cmd(DISABLE);
-        LL_PERIPH_WP(LL_PERIPH_EFM);
-        return ret;
+
+    // 写入 (一次可写任意字节数, driver 内部按 word 处理)
+    int32_t ret = FLASH_WriteData(addr, buf, len);
+
+    // 7) 回读验证 (debug 用, 确认数据真的落到了 Flash)
+    if (LL_OK == ret) {
+        (void)EFM_CacheRamReset(ENABLE);
+        (void)EFM_CacheRamReset(DISABLE);
+        const uint8_t *verify = (const uint8_t *)addr;
+        for (uint32_t i = 0U; i < len; i++) {
+            if (verify[i] != buf[i]) {
+                ret = LL_ERR;
+                break;
+            }
+        }
     }
 
-    // 锁回写控制器
+    // 收尾: 锁回, 顺序和官方 efm_base 例程对齐
     EFM_FWMC_Cmd(DISABLE);
-
-    // 锁回外设寄存器
+    (void)EFM_SingleSectorOperateCmd(sector_num, DISABLE);  // 重新开启写保护
     LL_PERIPH_WP(LL_PERIPH_EFM);
 
-    return LL_OK;
+    return ret;
 }
 
 void aes_init(void){
@@ -84,7 +94,8 @@ void aes_init(void){
 }
 
 uint8_t *get_aes_iv(void) {
-    return aes_current_iv;
+    // memcmp != 0 表示有非零字节(存在有效 IV), 返回数组地址; 全 0 则返回 NULL
+    return (memcmp(aes_current_iv, kZeroIv, AES_IV_SIZE) != 0) ? aes_current_iv : NULL;
 }
 
 void set_aes_iv(uint8_t *iv)
