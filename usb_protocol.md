@@ -1,0 +1,342 @@
+﻿# Rayyi MultiLink USB-Box — USB 协议
+
+> **对齐固件**: `software/inc/usb_proto.h` + `software/src/task_usb.c`  
+> **固件**: HC32F472 · RT-Thread · WinUSB  
+> **USB**: VID=`0x2E88` PID=`0x574A` · OUT=`0x01` · IN=`0x81`
+
+---
+
+## 1. 帧格式 (全部小端)
+
+``` text
+偏移  长度  字段
+0     1     magic     固定 0xAA
+1     1     port      端口号 (见 §2)
+2     1     type      命令 (见 §3)
+3     2     len       payload 字节数, 0..256
+5     N     payload   载荷
+5+N   1     crc8      poly=0x07 init=0, 计算范围=magic..payload
+```
+
+帧总长 = `5 + len + 1`, 最大 262 字节。CRC 错的帧被丢弃, 主机靠超时重发。
+
+---
+
+## 2. CRC 参数 (全部与 HC32F472 固件一致)
+
+### 2.1 USB 帧 CRC8 (软件实现)
+
+用于 USB 帧尾校验, 纯软件计算, 不经过硬件 CRC 模块。
+
+| 参数 | 值 |
+|------|-----|
+| 多项式 | `0x07` |
+| 初始值 | `0x00` |
+| 输入反射 | ❌ |
+| 输出反射 | ❌ |
+| 最终 XOR | `0x00` |
+
+```python
+def crc8(data: bytes) -> int:
+    crc = 0
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x07) & 0xFF if (crc & 0x80) else (crc << 1) & 0xFF
+    return crc
+```
+
+### 2.2 EEPROM CRC16 (HC32F472 硬件实现)
+
+用于 `can_cfg_t` 和 `usb_desc_cfg_t` 的 EEPROM 完整性校验。**HC32F472 硬件 CRC16 固定为 CRC-16/X25**, 软件实现必须匹配硬件参数, 否则校验不一致。
+
+| 参数 | 值 |
+|------|-----|
+| 标准名 | **CRC-16/X25** (也叫 CRC-16/IBM) |
+| 多项式 | `0x1021` (硬件固定, 不可改) |
+| 初始值 | `0xFFFF` |
+| 输入反射 | ✅ |
+| 输出反射 | ✅ |
+| 最终 XOR | `0xFFFF` |
+
+**⚠️ 注意**: 与常见的 "CRC16-CCITT-FALSE" (poly=0x1021, init=0xFFFF, **无反射**) 结果不同, 不要搞混。
+
+```python
+def crc16_x25(data: bytes) -> int:
+    """HC32F472 硬件 CRC16 等效实现"""
+    def reflect8(b: int) -> int:
+        r = 0
+        for i in range(8):
+            if b & (1 << i): r |= 1 << (7 - i)
+        return r
+
+    def reflect16(v: int) -> int:
+        r = 0
+        for i in range(16):
+            if v & (1 << i): r |= 1 << (15 - i)
+        return r
+
+    crc = 0xFFFF
+    for b in data:
+        crc ^= reflect8(b) << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if (crc & 0x8000) else (crc << 1) & 0xFFFF
+    return reflect16(crc) ^ 0xFFFF
+
+def build_frame(port, typ, payload=b''):
+    body = bytes([0xAA, port, typ]) + struct.pack('<H', len(payload)) + payload
+    return body + bytes([crc8(body)])
+```
+
+---
+
+## 3. 端口号 port
+
+| 值 | 宏 | 实现 |
+|---|---|---|
+| 0x00 | USB_PORT_USB | ✅ CTRL (设备控制) |
+| 0x01 | USB_PORT_CAN | ✅ CAN / CAN-FD |
+| 0x02~0x06 | — | 预留 (RS232/RS485/LIN/I2C/SPI) |
+
+---
+
+## 4. ACK 错误码 (payload[0])
+
+所有命令 **成功或失败都回 ACK** (TX_DATA 成功除外, 见 §7.6)。payload 只有 1 字节:
+
+| 值 | 宏 | 含义 |
+|---|---|---|
+| 0x00 | USB_ERR_OK | 成功 |
+| 0x01 | USB_ERR_UNKNOWN_TYPE | switch default, 未知命令 |
+| 0x02 | USB_ERR_LENGTH | payload 长度不匹配 |
+| 0x03 | USB_ERR_PARAM | 参数内容非法 (can_cfg_check 失败等) |
+| 0x04 | USB_ERR_NO_IV | AES IV 未生成, TX_IV 无法广播 |
+| 0x05 | USB_ERR_CAN_BUS | CAN 总线层失败 (PTB TX 超时 / BusOff) |
+| 0x06 | USB_ERR_HW | 硬件配置失败 (EEPROM / USB 描述符校验) |
+| 0x07 | USB_ERR_NOT_IMPL | 端口/命令未实现 |
+
+---
+
+## 5. CTRL 端口 (port=0x00)
+
+### 5.1 GET_INFO — 读设备信息
+
+| 请求 | |
+|---|---|
+| type | **0x00** |
+| payload | 空 (len=0) |
+
+**成功 payload** = 4 + sizeof(usb_desc_cfg_t) = 4 + 226 = **230B**:
+
+| 偏移 | 长度 | 字段 |
+|---|---|---|
+| 0 | 4 | fw_version (U32 LE) |
+| 4 | 226 | usb_desc_cfg_t 原样拷贝 (magic/version/man/prod/sn/cfg/intf/crc) |
+
+**例子** (hex):
+```
+请求  AA 00 00 00 00 XX    (body=AA 00 00 00 00, crc8=XX)
+响应  AA 00 00 E6 00 [4B ver][226B desc] YY
+```
+
+---
+
+### 5.2 SET_DESC_CFG — 写 USB 描述符
+
+| 请求 | |
+|---|---|
+| type | **0x10** |
+| payload | usb_desc_cfg_t = **226B** (packed, 固件内强校验 magic=0x574A version=2) |
+
+**响应**: payload[0] = USB_ERR_OK / USB_ERR_LENGTH / USB_ERR_PARAM / USB_ERR_HW
+
+**例子**:
+```
+请求  AA 00 10 E2 00 [226B desc] XX
+响应  AA 00 10 01 00 YY    → USB_ERR_OK (0x00)
+```
+
+---
+
+### 5.3 RESET — 软件复位
+
+| 请求 | |
+|---|---|
+| type | **0x11** |
+| payload | 空 |
+
+**响应**: ACK 后 20ms 执行 `NVIC_SystemReset()`。PC 等 3~5s 重新枚举。
+
+---
+
+### 5.4 CREATE_IV — 生成 AES-CTR IV
+
+| 请求 | |
+|---|---|
+| type | **0x12** |
+| payload | 空 |
+
+**响应**: ACK=0x00。PC **永远看不到 IV 内容** (安全设计, 仅内部使用)。
+
+---
+
+## 6. CAN 端口 (port=0x01)
+
+### 6.1 GET_CFG — 读 CAN 配置
+
+| 请求 | |
+|---|---|
+| type | **0x00** |
+| payload | 空 (len=0) |
+
+**成功 payload** = can_cfg_t 原样 = **238B**。结构体布局见 §7。  
+**错误**: USB_ERR_LENGTH / USB_ERR_UNKNOWN_TYPE
+
+---
+
+### 6.2 SET_CFG — 写 CAN 配置
+
+| 请求 | |
+|---|---|
+| type | **0x10** |
+| payload | can_cfg_t = **238B** |
+
+固件执行顺序: `can_cfg_check → memcpy → save EEPROM → can_reinit() (热重载 CAN 硬件)`。  
+**错误**: USB_ERR_LENGTH / USB_ERR_PARAM (check 失败) / USB_ERR_HW (EEPROM)
+
+---
+
+### 6.3 SET_ENCRYPT — CAN 加解密开关
+
+| 请求 | |
+|---|---|
+| type | **0x11** |
+| payload | **1B**: 只接受 **1=开**, 其他值全部视为 **关** |
+
+**响应**: ACK。写 EEPROM 持久化。
+
+---
+
+### 6.4 TX_IV — 广播 IV 到 CAN 总线
+
+| 请求 | |
+|---|---|
+| type | **0x20** |
+| payload | 空 |
+
+固件行为: `get_aes_iv() → NULL 则返回 USB_ERR_NO_IV`; 否则组 CAN FD 帧:
+- ID=0x7FF 标准帧, FDF=1, DLC=10 (16B), 数据=IV[16]
+
+**响应**: USB_ERR_OK / USB_ERR_NO_IV / USB_ERR_HW / USB_ERR_LENGTH
+
+**安全流程**: PC 先 CREATE_IV → 再 TX_IV → 网关自动广播给总线上所有从机。**IV 永远不出现在 USB payload 里**。
+
+---
+
+### 6.5 TX_DATA — PC→CAN 透传
+
+| 请求 | |
+|---|---|
+| type | **0x21** |
+| payload | 见下, 总长 6 + data_len |
+
+| 偏移 | 长度 | 字段 |
+|---|---|---|
+| 0 | 4 | CAN ID LE (标准 11bit / 扩展 29bit) |
+| 4 | 1 | flags: bit0=IDE bit1=RTR bit2=FDF bit3=BRS |
+| 5 | 1 | data_len (0..64, 经典 CAN ≤ 8) |
+| 6 | data_len | 数据 |
+
+**错误**: USB_ERR_LENGTH / USB_ERR_PARAM / USB_ERR_HW  
+**成功**: **不回 ACK** (总线透传, PC 不需要确认)
+
+加密路径: `can_encrypt_enable=1` 时 AES-CTR 加密 payload 数据段后再发 CAN。
+
+**例子** — 发标准帧 ID=0x123, 8B 数据:
+```
+请求  AA 01 21 0E 00 23 01 00 00 00 08 01 02 03 04 05 06 07 08 XX
+      port=1 type=0x21 len=0x000E
+      payload = [23 01 00 00](id=0x123 LE) [00](flags=std) [08](len) [01..08](data)
+```
+
+---
+
+### 6.6 RX_EVENT — CAN→PC 主动上送
+
+| 方向 | |
+|---|---|
+| type | **0x22** |
+| payload | 同 TX_DATA payload (ID+flags+len+data) |
+
+**无请求**, 固件 CAN RX 中断里组帧上送。PC 应持续读 IN 端点。
+
+---
+
+## 7. can_cfg_t 布局 (238B, packed)
+
+```
+偏移  长度  字段 / 说明
+0     2     magic = 0x4341 ('C''A')
+2     1     version = 0x01
+3     1     reserved = 0
+4     192   filter[16]            每个 12B (见下)
+196   16    classic               经典 CAN 仲裁段波特率 (见下)
+212   20    fd                    CAN-FD 配置 (见下)
+232   1     can_clk_src           CLK_CANCLK_* 枚举, 默认 DIV2=1
+233   1     filter_count          启用的 filter 数 (0..16)
+234   1     work_mode             0=Normal 1=Silent 2=ILB 3=ELB
+235   1     can_encrypt_enable    0/1
+236   2     crc                   CRC-16/X25 (HC32F472 硬件, 见 §2.2), 覆盖 0..235
+```
+
+**单条 filter entry (12B)**:
+
+| 偏移 | 长度 | 字段 |
+|---|---|---|
+| 0 | 4 | id |
+| 4 | 4 | mask (bit=1 忽略, bit=0 必须匹配) |
+| 8 | 1 | id_type: 0=标准帧 1=扩展帧 2=双匹配 |
+| 9 | 3 | rfu (写 0) |
+
+**波特率 can_baud_cfg_t (16B)**:
+
+| 偏移 | 长度 | 字段 | 合法范围 |
+|---|---|---|---|
+| 0 | 4 | prescaler | 1..256 |
+| 4 | 4 | time_seg1 | 2..65 (仲裁段) / 2..17 (FD 数据段) |
+| 8 | 4 | time_seg2 | 1..8 经典 / 1..32 FD 仲裁 / 1..8 FD 数据 |
+| 12 | 4 | sjw | 1..8 经典 / 1..16 FD 仲裁 / 1..8 FD 数据 |
+
+额外约束: `seg1 >= seg2 + gap` (仲裁段 gap=2, FD 数据 gap=1), `seg2 >= sjw`。
+
+**CAN-FD 配置 can_fd_cfg_t (20B)**:
+
+| 偏移 | 长度 | 字段 |
+|---|---|---|
+| 0 | 16 | fast (can_baud_cfg_t, FD 数据段) |
+| 16 | 1 | fd_enable: 0/1 |
+| 17 | 1 | fd_mode: 0=博世 1=ISO |
+| 18 | 1 | tdc_enable: 0/1 |
+| 19 | 1 | rfu |
+
+---
+
+## 8. 默认值 (固件 can_cfg_default)
+
+| 字段 | 值 |
+|---|---|
+| can_clk_src | CLK_CANCLK_SYSCLK_DIV2 (=1) |
+| work_mode | 0 (Normal) |
+| filter_count | 1 |
+| filter[0] | id=0, mask=0x1FFFFFFF, id_type=2 (不过滤全收) |
+| classic | prescaler=2, seg1=24, seg2=6, sjw=4 → 1Mbps, 采样 80% |
+| fd | fd_enable=1, fd_mode=1(ISO), tdc_enable=1<br>fast: prescaler=1, seg1=9, seg2=3, sjw=3 → 5Mbps, 采样 75% |
+
+---
+
+## 9. EEPROM 分区
+
+| 地址 | 大小 | 内容 |
+|---|---|---|
+| 0x0000 | 238B | can_cfg_t |
+| 0xFF00 | 226B | usb_desc_cfg_t |
