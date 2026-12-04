@@ -1,5 +1,5 @@
-#ifndef USB_PROTO_H
-#define USB_PROTO_H
+#ifndef USB_BOX_PROTO_H
+#define USB_BOX_PROTO_H
 
 #include <stdint.h>
 
@@ -13,6 +13,16 @@
 
 #define USB_PROTO_PAYLOAD_MAX       (256U)
 #define USB_PROTO_FRAME_MAX         (262U)
+
+#define PROTO_PORT_USB_MASK         (1U << 0)       // bit0: 表示转发给USB
+#define PROTO_PORT_CAN_MASK         (1U << 1)       // bit1: 表示转发给CAN
+#define PROTO_PORT_RS232_1_MASK     (1U << 2)       // bit2: 表示转发给RS232_1
+#define PROTO_PORT_RS232_2_MASK     (1U << 3)       // bit3: 表示转发给RS232_2
+#define PROTO_PORT_RS485_MASK       (1U << 4)       // bit4: 表示转发给RS485
+#define PROTO_PORT_LIN_MASK         (1U << 5)       // bit5: 表示转发给LIN
+#define PROTO_PORT_SPI_MASK         (1U << 6)       // bit6: 表示转发给SPI
+#define PROTO_PORT_I2C_MASK         (1U << 7)       // bit7: 表示转发给I2C
+
 
 // 定义 PORT = USB时的 type
 #define USB_TYPE_GET_INFO           (0x00U) // 获取设备信息
@@ -31,6 +41,7 @@
 
 #define CAN_TYPE_SET_CFG            (0x10U)     // 写 CAN配置
 #define CAN_TYPE_SET_ENCRYPT        (0x11U)     // 1B 开关 (和 USB 的 RESET 同值, 靠 port 隔离)
+#define CAN_TYPE_SET_REINIT         (0x12U)     // 重新初始化 CAN
 
 #define CAN_TYPE_TX_IV              (0x20U)     // USB→CAN 透传 IV(传递IV时, 不加密)
 #define CAN_TYPE_RX_EVENT           (0x21U)     // CAN→USB 主动 notify ,报告总线问题
@@ -38,7 +49,7 @@
 #define CAN_TYPE_RX_DATA            (0x23U)     // CAN→USB 透传 数据 (如果有使能加密, 就要解密接收)
  
 
-
+/*
 typedef enum {
     USB_PORT_USB       = 0,
     USB_PORT_CAN,
@@ -48,6 +59,7 @@ typedef enum {
     USB_PORT_I2C,
     USB_PORT_SPI,
 }usb_proto_port_t;
+*/
 
 // ACK 错误码 —— 所有命令响应 payload[0] 均为此枚举
 typedef enum {
@@ -67,7 +79,7 @@ uint8_t  usb_proto_crc8(
 );
 
 uint16_t usb_proto_build(
-    usb_proto_port_t port, 
+    uint8_t port_mask, 
     uint8_t type,
     const uint8_t *payload, 
     uint16_t payload_len,

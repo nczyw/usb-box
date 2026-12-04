@@ -1,5 +1,6 @@
 #include "can.h"
 #include "task_can.h"
+#include "usb_box_proto.h"
 #include "at24c512.h"
 #include "rtthread.h"
 #include "task_os_led.h"
@@ -218,7 +219,6 @@ int32_t can_tx(const stc_can_tx_frame_t *stc_tx_frame) {
         can_reinit();
         return LL_ERR_TIMEOUT;
     }
-    rt_event_send(os_led_evt, OS_LED_EVT_CAN_RX);
     return i32Ret;
 }
 
@@ -226,7 +226,7 @@ int32_t can_tx(const stc_can_tx_frame_t *stc_tx_frame) {
 void CAN_IRQ_HANDLER(void) {
     uint32_t u32Status;
     stc_can_error_info_t stcErr;
-    rt_event_send(os_led_evt, OS_LED_EVT_CAN_RX);
+    rt_event_send(os_led_evt, OS_LED_EVT_RX);
     
     u32Status = CAN_GetStatusValue(CAN_UNIT);
     if (u32Status != 0U) {
@@ -402,12 +402,14 @@ static void can_cfg_default(void) {
     g_can_cfg.classic.sjw       = 4U;
 
     g_can_cfg.fd.fd_enable      = 1U;
-    g_can_cfg.fd.fd_mode        = 1U;    /* ISO CAN FD */
+    g_can_cfg.fd.fd_mode        = 1U;    // ISO CAN FD
     g_can_cfg.fd.tdc_enable     = 1U;
     g_can_cfg.fd.fast.prescaler = 1U;
     g_can_cfg.fd.fast.time_seg1 = 9U;
     g_can_cfg.fd.fast.time_seg2 = 3U;
     g_can_cfg.fd.fast.sjw       = 3U;
+
+    g_can_cfg.port_mask = PROTO_PORT_USB_MASK;  // 默认只转发给 USB 端口
 
     g_can_cfg.magic    = CAN_EEPROM_MAGIC;
     g_can_cfg.version  = CAN_EEPROM_VERSION;

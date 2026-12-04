@@ -26,6 +26,7 @@
 #include "usb_dev_ctrleptrans.h"
 #include "usb_dev_stdreq.h"
 #include "usb_dev_desc.h"
+#include "task_os_led.h"
 #include <string.h>
 
 /**
@@ -426,6 +427,7 @@ int8_t usb_dev_winusb_send(const uint8_t *buf, uint16_t len) {
     usb_tx_head = next;
 
     if (USB_Tx_State == 0U) {
+        rt_event_send(os_led_evt, OS_LED_EVT_RX);
         usb_dev_winusb_trigger_send();
     }
     return 0;

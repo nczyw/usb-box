@@ -1,4 +1,4 @@
-#include "usb_proto.h"
+#include "usb_box_proto.h"
 #include <string.h>
 
 uint8_t usb_proto_crc8(
@@ -24,7 +24,7 @@ uint8_t usb_proto_crc8(
 }
 
 uint16_t usb_proto_build(
-    usb_proto_port_t port,
+    uint8_t port_mask,
     uint8_t type,
     const uint8_t *payload,
     uint16_t payload_len,
@@ -33,7 +33,7 @@ uint16_t usb_proto_build(
     uint16_t body_len = USB_PROTO_OFFSET_HDR + payload_len;
 
     out_frame[USB_PROTO_OFFSET_MAGIC] = USB_PROTO_MAGIC;
-    out_frame[USB_PROTO_OFFSET_PORT] = port;
+    out_frame[USB_PROTO_OFFSET_PORT] = port_mask;
     out_frame[USB_PROTO_OFFSET_TYPE] = type;
     out_frame[USB_PROTO_OFFSET_LEN]  = (uint8_t)(payload_len & 0xFFU);
     out_frame[USB_PROTO_OFFSET_LEN + 1] = (uint8_t)((payload_len >> 8U) & 0xFFU);

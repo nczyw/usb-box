@@ -15,11 +15,14 @@ OUT_EP = 0x01
 IN_EP  = 0x81
 TIMEOUT = 1000
 
-# ========== 协议常量 (usb_proto.h) ==========
-USB_PORT_CAN   = 0x01          # port=1 -> handle_can()
+# ========== 协议常量 (usb_proto.h / usb_box_proto.h) ==========
+# PORT 位图 (每个 bit 对应一个转发端口)
+PROTO_PORT_USB_MASK = 0x01     # bit0: 转发给 USB
+PROTO_PORT_CAN_MASK = 0x02     # bit1: 转发给 CAN
 CAN_TYPE_GET_CFG     = 0x00
 CAN_TYPE_SET_CFG     = 0x10
 CAN_TYPE_SET_ENCRYPT = 0x11
+CAN_TYPE_SET_REINIT  = 0x12   # 软件重初始化 CAN (和 USB_TYPE_CREATE_IV 同值, 靠 port 隔离)
 CAN_TYPE_TX_IV       = 0x20
 CAN_TYPE_RX_EVENT    = 0x21   # CAN→USB 错误事件
 CAN_TYPE_TX_DATA     = 0x22   # USB→CAN 透传数据 (TX_DATA 挪到 0x22, 中间插入 RX_EVENT=0x21)
@@ -49,9 +52,9 @@ ERR_STR = {
 # filter[16] (192B):  { u32 id, u32 mask, u8 id_type, u8 rfu[3] } × 16
 # classic (16B):  { u32 prescaler, u32 time_seg1, u32 time_seg2, u32 sjw }
 # fd (20B):  fast(4×u32=16) + fd_enable(u8) + fd_mode(u8) + tdc_enable(u8) + rfu(u8)
-# scalars (6B):  can_clk_src(u8) + filter_count(u8) + work_mode(u8)
-#                + can_encrypt_enable(u8) + crc(u16)
-CAN_CFG_SIZE = 238
+# scalars (7B):  can_clk_src(u8) + filter_count(u8) + work_mode(u8)
+#                + can_encrypt_enable(u8) + port_mask(u8) + crc(u16)
+CAN_CFG_SIZE = 239   # +1B port_mask 字段
 CAN_EEPROM_MAGIC    = 0x4341   # 'C''A'
 CAN_EEPROM_VERSION  = 0x01
 CLK_CANCLK_SYSCLK_DIV2 = 0x01
@@ -131,13 +134,14 @@ def make_default_can_cfg():
     buf[off:off+4] = bytes([1, 1, 1, 0])               # fd_enable=1 fd_mode=1 tdc_enable=1 rfu=0
     off += 4
     # scalars
-    buf[off:off+4] = bytes([
+    buf[off:off+5] = bytes([
         CLK_CANCLK_SYSCLK_DIV2,   # can_clk_src
         1,                         # filter_count
         CAN_WORK_MD_NORMAL,        # work_mode
         0,                         # can_encrypt_enable
+        PROTO_PORT_USB_MASK,       # port_mask 默认只转发给 USB
     ])
-    off += 4
+    off += 5
     # crc 留空 → 让 set_all 内部重算
     struct.pack_into('<H', buf, off, 0)
     return bytes(buf)
@@ -157,13 +161,14 @@ def parse_can_cfg(raw):
     classic = struct.unpack_from('<IIII', raw, off); off += 16
     fd_fast = struct.unpack_from('<IIII', raw, off); off += 16
     fd_enable, fd_mode, tdc_enable = raw[off:off+3]; off += 4
-    can_clk_src, filter_count, work_mode, can_encrypt_enable = raw[off:off+4]; off += 4
+    can_clk_src, filter_count, work_mode, can_encrypt_enable, port_mask = raw[off:off+5]; off += 5
     crc_stored = struct.unpack_from('<H', raw, off)[0]
     crc_calc = crc16_ccitt(raw[:CAN_CFG_SIZE - 2])
     return {
         'magic': magic, 'version': version,
         'filter_count': filter_count, 'work_mode': work_mode,
         'can_clk_src': can_clk_src, 'can_encrypt_enable': can_encrypt_enable,
+        'port_mask': port_mask,
         'classic': classic, 'fd_fast': fd_fast,
         'fd_enable': fd_enable, 'fd_mode': fd_mode, 'tdc_enable': tdc_enable,
         'crc_stored': crc_stored, 'crc_calc': crc_calc,
@@ -216,7 +221,7 @@ def canx(dev, typ, payload=b'', timeout=TIMEOUT, verbose=True):
     _drain_in(dev)
 
     # 2) 发 OUT
-    tx = build_frame(USB_PORT_CAN, typ, payload)
+    tx = build_frame(PROTO_PORT_CAN_MASK, typ, payload)
     try:
         dev.write(OUT_EP, tx, timeout)
     except usb.core.USBError as e:
@@ -266,7 +271,7 @@ def can_fire(dev, typ, payload=b'', timeout=TIMEOUT):
     """发一帧 CAN port 命令, 只 write 不 read (fire-and-forget).
     用于 TX_DATA / TX_IV 成功路径 —— 固件 (void)can_tx(), 不回 USB ACK.
     返回 True 表示 USB OUT 写入成功, False 表示写失败."""
-    tx = build_frame(USB_PORT_CAN, typ, payload)
+    tx = build_frame(PROTO_PORT_CAN_MASK, typ, payload)
     try:
         dev.write(OUT_EP, tx, timeout)
         return True
@@ -285,6 +290,21 @@ def show_resp(resp):
         return "NO-RESP"
     p, t, pl = resp
     return f"port=0x{p:02X} type=0x{t:02X} payload[{len(pl)}]={pl.hex()}"
+
+def port_mask_str(mask):
+    """把 port_mask 位图翻译成可读字符串, 例如 0x03 → "USB|CAN" """
+    NAMES = [
+        (PROTO_PORT_USB_MASK,    "USB"),
+        (PROTO_PORT_CAN_MASK,    "CAN"),
+        (0x04, "RS232_1"),   # 将来实现
+        (0x08, "RS232_2"),
+        (0x10, "RS485"),
+        (0x20, "LIN"),
+        (0x40, "SPI"),
+        (0x80, "I2C"),
+    ]
+    parts = [name for m, name in NAMES if mask & m]
+    return "|".join(parts) if parts else "(none)"
 
 
 # ========== 测试入口 ==========
@@ -309,6 +329,7 @@ def main():
             print(f"  filter_count = {cfg['filter_count']}  work_mode={cfg['work_mode']}")
             print(f"  can_clk_src  = 0x{cfg['can_clk_src']:02X}")
             print(f"  encrypt_en   = {cfg['can_encrypt_enable']}")
+            print(f"  port_mask    = 0x{cfg['port_mask']:02X} ({port_mask_str(cfg['port_mask'])})")
             print(f"  classic 1M  : prescaler={cfg['classic'][0]} seg1={cfg['classic'][1]} seg2={cfg['classic'][2]} sjw={cfg['classic'][3]}")
             print(f"  fd 5M       : prescaler={cfg['fd_fast'][0]} seg1={cfg['fd_fast'][1]} seg2={cfg['fd_fast'][2]} sjw={cfg['fd_fast'][3]}")
             print(f"  fd_enable={cfg['fd_enable']} fd_mode={cfg['fd_mode']} tdc_enable={cfg['tdc_enable']}")
@@ -375,6 +396,39 @@ def main():
     ack = ack_byte(resp)
     print(f"  plen=2 : {show_resp(resp)}  {'✅ ERR_LENGTH' if ack == USB_ERR_LENGTH else f'❌ got {ack}'}")
     results.append(("SET_ENCRYPT plen=2", ack == USB_ERR_LENGTH))
+
+    # ---- 5.5 SET_REINIT (软件重初始化 CAN) ----
+    print("\n" + "=" * 60)
+    print("测试 5.5: SET_REINIT —— 软件重初始化 CAN 控制器")
+    print("  策略: 发 SET_REINIT → sleep 让固件完成 reinit → GET_CFG 验证还能正常回")
+    print("=" * 60)
+    resp = canx(dev, CAN_TYPE_SET_REINIT, b'')
+    ack = ack_byte(resp)
+    print(f"  正常请求 : {show_resp(resp)}  {'✅ OK' if ack == USB_ERR_OK else f'❌ got {ack}'}")
+    ok_reinit = (ack == USB_ERR_OK)
+    results.append(("SET_REINIT OK", ok_reinit))
+
+    # reinit 需要一点时间, sleep 让固件跑完
+    time.sleep(0.5)
+
+    # 再发一次 GET_CFG, 确认 reinit 之后 CAN 通信正常
+    # 注意: GET_CFG 不回 ACK 错误码, payload 直接是完整 can_cfg_t 结构体
+    resp2 = canx(dev, CAN_TYPE_GET_CFG, b'')
+    plen2 = len(resp2[2]) if resp2 else 0
+    cfg2 = parse_can_cfg(resp2[2]) if (resp2 and plen2 == CAN_CFG_SIZE) else None
+    ok_get = (cfg2 is not None and cfg2["magic"] == CAN_EEPROM_MAGIC and cfg2["crc_ok"])
+    if ok_get:
+        print(f"  reinit 后 GET_CFG: {show_resp(resp2)}  ✅ 通了 (magic=0x{cfg2['magic']:04X} crc_ok)")
+    else:
+        print(f"  reinit 后 GET_CFG: {show_resp(resp2)}  ❌ plen={plen2}")
+    results.append(("SET_REINIT 后通信正常", ok_get))
+
+    # plen≠0 应返回 ERR_LENGTH
+    resp3 = canx(dev, CAN_TYPE_SET_REINIT, b'\x01')
+    ack3 = ack_byte(resp3)
+    ok_len = (ack3 == USB_ERR_LENGTH)
+    print(f"  plen≠0 : {show_resp(resp3)}  {'✅ ERR_LENGTH' if ok_len else f'❌ got {ack3}'}")
+    results.append(("SET_REINIT plen≠0", ok_len))
 
     # ---- 6. TX_DATA 经典 CAN 标准帧 (fire-and-forget, 固件不回 USB ACK) ----
     print("\n" + "=" * 60)
@@ -461,7 +515,7 @@ def main():
     print("测试 13: USB CREATE_IV + CAN TX_IV  [fire-and-forget]")
     print("=" * 60)
     # 先确认 USB port 的 CREATE_IV 还正常回 ACK
-    tx_create = build_frame(0x00, 0x12, b'')   # port=0, USB_TYPE_CREATE_IV
+    tx_create = build_frame(PROTO_PORT_USB_MASK, 0x12, b'')   # port=bit0, USB_TYPE_CREATE_IV
     try:
         dev.write(OUT_EP, tx_create, TIMEOUT)
         time.sleep(0.05)
@@ -480,7 +534,7 @@ def main():
 
     # ---- 14. CAN_TYPE_SET_CFG —— 按 can_cfg_default() 写完整配置到 EEPROM ----
     print("\n" + "=" * 60)
-    print("测试 14: SET_CFG —— 写完整 can_cfg_t (238B) 到 EEPROM")
+    print("测试 14: SET_CFG —— 写完整 can_cfg_t (239B) 到 EEPROM")
     print("  数据来源: hardware/src/can.c can_cfg_default()")
     print("  策略: fire-and-forget 发 SET_CFG → sleep 让固件跑 EEPROM + reinit → GET_CFG 回读验证")
     print("=" * 60)
@@ -502,7 +556,7 @@ def main():
     # USB RX 线程全程被卡, 主机端读 IN EP 必 timeout. 这里只 fire-and-forget,
     # 不回读 (回读需要拔插设备后再跑一次 GET_CFG).
     print("\n" + "=" * 60)
-    print("测试 14: SET_CFG —— 写完整 can_cfg_t (238B) 到 EEPROM")
+    print("测试 14: SET_CFG —— 写完整 can_cfg_t (239B) 到 EEPROM")
     print("  数据来源: hardware/src/can.c can_cfg_default()")
     print("  ⚠️ 固件 SET_CFG 同步阻塞 EEPROM+reinit, 发完后 USB RX 线程会卡 ~500ms")
     print("  策略: fire-and-forget, 不测回读")
@@ -533,7 +587,7 @@ def main():
         for pi in range(1, 4):
             print(f"  USB 探测 (GET_CFG, 尝试 {pi}/3)...")
             try:
-                probe_tx = build_frame(USB_PORT_CAN, CAN_TYPE_GET_CFG, b'')
+                probe_tx = build_frame(PROTO_PORT_CAN_MASK, CAN_TYPE_GET_CFG, b'')
                 dev.write(OUT_EP, probe_tx, 1000)
                 time.sleep(0.05)
                 try:
@@ -553,6 +607,7 @@ def main():
                                 cfg['classic'] == (2, 24, 6, 4) and
                                 cfg['fd_enable'] == 1 and
                                 cfg['fd_mode'] == 1 and
+                                cfg['port_mask'] == PROTO_PORT_USB_MASK and
                                 cfg['crc_ok']
                             )
                             print(f"  ✅ USB 已恢复, EEPROM 关键字段 {'✅ 一致' if match else '❌ 不一致'}")
@@ -589,7 +644,7 @@ def main():
 
     # Step 2: USB port CREATE_IV —— 固件用 TRNG 生成 AES IV 存 RAM
     _drain_in(dev)
-    tx_create = build_frame(0x00, 0x12, b'')   # port=0, USB_TYPE_CREATE_IV=0x12
+    tx_create = build_frame(PROTO_PORT_USB_MASK, 0x12, b'')   # port=bit0, USB_TYPE_CREATE_IV=0x12
     try:
         dev.write(OUT_EP, tx_create, TIMEOUT)
         time.sleep(0.05)

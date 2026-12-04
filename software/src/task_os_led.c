@@ -27,14 +27,14 @@ void task_os_led_init(void) {
         OS_LED_ON();
         while(1);
     }
-    rt_event_send(os_led_evt, OS_LED_EVT_CAN_RX);   // 亮一下灯
+    rt_event_send(os_led_evt, OS_LED_EVT_RX);   // 亮一下灯
 }
 
 static void task_os_led_entry(void *parameter) {
     rt_uint32_t recved;
     RT_UNUSED(parameter);
     while(1) {
-        if (rt_event_recv(os_led_evt, OS_LED_EVT_CAN_RX,
+        if (rt_event_recv(os_led_evt, OS_LED_EVT_RX,
                           RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
                           RT_WAITING_FOREVER, &recved) == RT_EOK
         ) {

@@ -1,10 +1,11 @@
 #include "task_usb.h"
+#include "task_os_led.h"
 #include "mygpio.h"
 #include "usb_dev_core.h"
 #include "usb_dev_desc.h"
 #include "usb_dev_user.h"
 #include "usb_dev_winusb_class.h"
-#include "usb_proto.h"
+#include "usb_box_proto.h"
 #include "can.h"
 #include "aes.h"
 #include "trng.h"
@@ -25,7 +26,7 @@ void task_usb_init(void) {
     stcPortIdentify.u8CoreID = USBFS_CORE_ID;
     usb_desc_cfg_load(); // 先读 EEPROM 里的描述符字符串到 RAM(USB 枚举前，getter 只读 RAM)
     usb_dev_init(&usb_dev, &stcPortIdentify, &user_desc, &class_winusb_cbk, &user_cb);
-
+#if 0
     rt_sem_t sem = RT_NULL;
     do {
         sem = usb_dev_winusb_get_rx_sem();
@@ -33,7 +34,7 @@ void task_usb_init(void) {
             rt_thread_mdelay(10);
         }
     } while (sem == RT_NULL);
-
+#endif
     rt_thread_t t = rt_thread_create(
         "usb_rx",
         task_usb_rx_entry,
@@ -51,9 +52,18 @@ void task_usb_init(void) {
 
 static void task_usb_rx_entry(void *parameter) {
     RT_UNUSED(parameter);
-    
+  
+#if 1
+    rt_sem_t sem = RT_NULL;
+    do {
+        sem = usb_dev_winusb_get_rx_sem();
+        if (sem == RT_NULL) {
+            rt_thread_mdelay(10);
+        }
+    } while (sem == RT_NULL);
+#else
     rt_sem_t sem = usb_dev_winusb_get_rx_sem();
-   
+#endif
     // 从硬件层拿 getter 指针（USB ISR 只通过这些接口操作 ring）
     uint8_t            *ring    = usb_dev_winusb_get_ring();
     uint16_t            rsize   = usb_dev_winusb_get_ring_size();
@@ -64,6 +74,7 @@ static void task_usb_rx_entry(void *parameter) {
     static uint8_t linear[USB_RING_SIZE];
     while (1) {
         rt_sem_take(sem, RT_WAITING_FOREVER);
+        rt_event_send(os_led_evt, OS_LED_EVT_RX);
         uint16_t h = *head_p;
         uint16_t t = *tail_p;
         uint16_t avail = (uint16_t)((h - t + rsize) % rsize);
@@ -83,19 +94,21 @@ static void task_usb_rx_entry(void *parameter) {
             if (fl <= 0) {
                 break;      // 帧不完整 
             }
-            uint8_t port = frame[1];
-            switch (port) {
-                case USB_PORT_USB: {
+            uint8_t port_mask = frame[USB_PROTO_OFFSET_PORT];
+            // 防止 port_mask 为 0时, 没有转发目标
+            if (port_mask == 0U) {
+                usb_reply_ack(PROTO_PORT_USB_MASK, frame[USB_PROTO_OFFSET_TYPE], USB_ERR_PARAM);
+            } else {
+                // 要转发给 usb吗?
+                if (port_mask & PROTO_PORT_USB_MASK) {
                     handle_usb(frame);
-                    break;
                 }
-                case USB_PORT_CAN: {
+                // 要转发给 can吗?
+                if (port_mask & PROTO_PORT_CAN_MASK) {
                     handle_can(frame);
-                    break;
                 }
-                default:
-                    break;
             }
+
 
             // 推进 tail 和 offset
             *tail_p = (uint16_t)((t + fl) % rsize);
@@ -121,17 +134,23 @@ static void handle_can(const uint8_t *frame) {
 
     switch (type) {
         case CAN_TYPE_GET_CFG: {
-            if (plen != 0U) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_LENGTH); return; }
+            if (plen != 0U) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
+                return; 
+            }
             uint8_t reply[USB_PROTO_FRAME_MAX];
             uint16_t fl = usb_proto_build(
-                USB_PORT_CAN, type,
+                PROTO_PORT_CAN_MASK, type,
                 (const uint8_t *)can_cfg_get(), sizeof(can_cfg_t), reply
             );
             if (fl > 0U) usb_dev_winusb_send(reply, fl);
             break;
         }
         case CAN_TYPE_SET_CFG: {
-            if (plen != sizeof(can_cfg_t)) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_LENGTH); return; }
+            if (plen != sizeof(can_cfg_t)) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
+                return; 
+            }
             int32_t ret = can_cfg_set_all((const can_cfg_t *)payload);
             usb_err_t err;
             if (ret == LL_OK) {
@@ -141,19 +160,37 @@ static void handle_can(const uint8_t *frame) {
             } else {
                 err = USB_ERR_HW;        // EEPROM 写失败
             }
-            usb_reply_ack(USB_PORT_CAN, type, err);
+            usb_reply_ack(PROTO_PORT_CAN_MASK, type, err);
             break;
         }
         case CAN_TYPE_SET_ENCRYPT: {
-            if (plen != 1U) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_LENGTH); return; }
+            if (plen != 1U) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
+                return; 
+            }
             can_cfg_set_encrypt(payload[0]);
-            usb_reply_ack(USB_PORT_CAN, type, USB_ERR_OK);
+            usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_OK);
+            break;
+        }
+        case CAN_TYPE_SET_REINIT: {
+            if (plen != 0U) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
+                return; 
+            }
+            can_reinit();
+            usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_OK);
             break;
         }
         case CAN_TYPE_TX_IV: {
-            if (plen != 0U) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_LENGTH); return; }
+            if (plen != 0U) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
+                return; 
+            }
             uint8_t *iv = get_aes_iv();
-            if (iv == NULL) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_NO_IV); return; }
+            if (iv == NULL) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_NO_IV); 
+                return; 
+            }
 
             stc_can_tx_frame_t tx;
             (void)memset(&tx, 0, sizeof(tx));
@@ -168,21 +205,36 @@ static void handle_can(const uint8_t *frame) {
             break;
         }
         case CAN_TYPE_TX_DATA: {
-            if (plen < 6U) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_LENGTH); return; }
+            if (plen < 6U) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
+                return; 
+            }
             uint8_t flags = payload[4];
             uint8_t data_len = payload[5];
-            if (plen != (uint16_t)(6U + data_len)) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_LENGTH); return; }
+            if (plen != (uint16_t)(6U + data_len)) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
+                return; 
+            }
 
             uint32_t fdf = (flags & 0x04U) ? 1U : 0U;
             int8_t dlc_val;
             if (fdf) {
-                if (data_len > 64U) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_PARAM); return; }
+                if (data_len > 64U) { 
+                    usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_PARAM); 
+                    return; 
+                }
                 dlc_val = can_size_to_dlc(data_len);
             } else {
-                if (data_len > 8U) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_PARAM); return; }
+                if (data_len > 8U) { 
+                    usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_PARAM); 
+                    return; 
+                }
                 dlc_val = (int8_t)data_len;
             }
-            if (dlc_val < 0) { usb_reply_ack(USB_PORT_CAN, type, USB_ERR_PARAM); return; }
+            if (dlc_val < 0) { 
+                usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_PARAM); 
+                return; 
+            }
 
             stc_can_tx_frame_t tx;
             (void)memset(&tx, 0, sizeof(tx));
@@ -205,7 +257,7 @@ static void handle_can(const uint8_t *frame) {
             break;
         }
         default:
-            usb_reply_ack(USB_PORT_CAN, type, USB_ERR_UNKNOWN_TYPE);
+            usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_UNKNOWN_TYPE);
             break;
     }
 }
@@ -216,7 +268,7 @@ static void handle_usb(const uint8_t *frame) {
     switch (type) {
         case USB_TYPE_GET_INFO: {
             if (plen != 0U) { 
-                usb_reply_ack(USB_PORT_USB, type, USB_ERR_LENGTH); 
+                usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_LENGTH); 
                 break; 
             }
             uint32_t ver = version_get();
@@ -227,52 +279,52 @@ static void handle_usb(const uint8_t *frame) {
             inf[3] = (uint8_t)((ver >> 24) & 0xFFU);
             memcpy(inf + 4U, usb_desc_cfg_get(), sizeof(usb_desc_cfg_t));
             uint8_t reply[USB_PROTO_FRAME_MAX];
-            uint16_t fl = usb_proto_build(USB_PORT_USB, USB_TYPE_GET_INFO, inf, sizeof(inf), reply);
+            uint16_t fl = usb_proto_build(PROTO_PORT_USB_MASK, USB_TYPE_GET_INFO, inf, sizeof(inf), reply);
             if (fl > 0) usb_dev_winusb_send(reply, fl);
             break;
         }
         case USB_TYPE_SET_DESC_CFG: {
             if (plen < sizeof(usb_desc_cfg_t)) { 
-                usb_reply_ack(USB_PORT_USB, type, USB_ERR_LENGTH); 
+                usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_LENGTH); 
                 break; 
             }
             int32_t ret = usb_desc_cfg_set_all((const usb_desc_cfg_t *)(frame + USB_PROTO_OFFSET_HDR));
             usb_err_t err = (ret == LL_OK) ? USB_ERR_OK : USB_ERR_PARAM;   // desc_cfg_check 失败
-            usb_reply_ack(USB_PORT_USB, type, err);
+            usb_reply_ack(PROTO_PORT_USB_MASK, type, err);
             break;
         }
         case USB_TYPE_RESET: {
             if (plen != 0U) { 
-                usb_reply_ack(USB_PORT_USB, type, USB_ERR_LENGTH); 
+                usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_LENGTH); 
                 break; 
             }
-            usb_reply_ack(USB_PORT_USB, type, USB_ERR_OK);
+            usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_OK);
             rt_thread_mdelay(20);
             NVIC_SystemReset();
             break;
         }
         case USB_TYPE_CREATE_IV: {
             if (plen != 0U) { 
-                usb_reply_ack(USB_PORT_USB, type, USB_ERR_LENGTH); 
+                usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_LENGTH); 
                 break; 
             }
             uint8_t iv[AES_IV_SIZE];
             trng_generate(iv, AES_IV_SIZE);
             set_aes_iv(iv);
-            usb_reply_ack(USB_PORT_USB, type, USB_ERR_OK);
+            usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_OK);
             break;
         }
         case USB_TYPE_SET_AES_KEY: {
             if (plen != AES_KEY_SIZE_16BYTE) { 
-                usb_reply_ack(USB_PORT_USB, type, USB_ERR_LENGTH); 
+                usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_LENGTH); 
                 break; 
             }
             int32_t ret = set_aes_key((const uint8_t *)(frame + USB_PROTO_OFFSET_HDR));
-            usb_reply_ack(USB_PORT_USB, type, (ret == LL_OK) ? USB_ERR_OK : USB_ERR_PARAM);
+            usb_reply_ack(PROTO_PORT_USB_MASK, type, (ret == LL_OK) ? USB_ERR_OK : USB_ERR_PARAM);
             break;
         }
         default:
-            usb_reply_ack(USB_PORT_USB, type, USB_ERR_UNKNOWN_TYPE);
+            usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_UNKNOWN_TYPE);
             break;
     }
 }

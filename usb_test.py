@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CTRL 端口 (port=0) 测试脚本 —— 覆盖 handle_ctrl() 全部分支
+USB 端口测试脚本 —— 覆盖 handle_usb() 全部分支 (port_mask 包含 bit0)
 不触发 EEPROM 写入: 默认只跑 GET_INFO / CREATE_IV / RESET
 SET_DESC_CFG 用 `--set-desc` 参数显式开启
 """
@@ -17,8 +17,9 @@ OUT_EP = 0x01
 IN_EP  = 0x81
 TIMEOUT = 1000
 
-# ========== 协议常量 (usb_proto.h) ==========
-USB_PORT_CTRL = 0x00          # port=0 -> handle_ctrl()
+# ========== 协议常量 (usb_proto.h / usb_box_proto.h) ==========
+# PORT 位图
+PROTO_PORT_USB_MASK = 0x01     # bit0: 转发给 USB (handle_usb)
 USB_TYPE_GET_INFO     = 0x00
 USB_TYPE_SET_DESC_CFG = 0x10
 USB_TYPE_RESET        = 0x11
@@ -173,9 +174,9 @@ def _drain_in(dev):
             break
 
 def usbx(dev, typ, payload=b'', timeout=TIMEOUT, verbose=True):
-    """发一帧 CTRL port 命令, 并尝试读回包"""
+    """发一帧 USB port 命令 (port_mask=bit0), 并尝试读回包"""
     _drain_in(dev)
-    tx = build_frame(USB_PORT_CTRL, typ, payload)
+    tx = build_frame(PROTO_PORT_USB_MASK, typ, payload)
     try:
         dev.write(OUT_EP, tx, timeout)
     except usb.core.USBError as e:
@@ -218,7 +219,7 @@ def usbx_retry(dev, typ, payload=b'', retries=3, timeout=TIMEOUT,
 
 def usbx_fire(dev, typ, payload=b'', timeout=TIMEOUT):
     """fire-and-forget, 只 write 不 read"""
-    tx = build_frame(USB_PORT_CTRL, typ, payload)
+    tx = build_frame(PROTO_PORT_USB_MASK, typ, payload)
     try:
         dev.write(OUT_EP, tx, timeout)
         return True
@@ -250,7 +251,7 @@ def parse_fw_version(u32):
 
 # ========== 测试入口 ==========
 def main():
-    parser = argparse.ArgumentParser(description="CTRL 端口 (port=0) 测试脚本")
+    parser = argparse.ArgumentParser(description="USB 端口测试脚本 (port_mask=bit0)")
     parser.add_argument("--set-desc", action="store_true",
                         help="执行 SET_DESC_CFG + RESET (会改 EEPROM, 默认跳过)")
     parser.add_argument("--reset-only", action="store_true",

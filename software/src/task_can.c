@@ -1,7 +1,7 @@
 #include "task_can.h"
 #include "can.h"
 #include "mygpio.h"
-#include "usb_proto.h"
+#include "usb_box_proto.h"
 #include "usb_dev_winusb_class.h"
 #include <string.h>
 #include "aes.h"
@@ -38,7 +38,7 @@ void task_can_init(void) {
         "can_err",
         task_can_err_entry,
         RT_NULL,
-        256,
+        1024,
         30,
         10
     );
@@ -78,9 +78,17 @@ static void task_can_err_entry(void *parameter) {
             (uint8_t)((g_can_err_cnt >> 8U) & 0xFFU),
         };
         g_can_err = 0U;   // 清, 避免重复上报
-        static uint8_t buf[USB_PROTO_FRAME_MAX];
-        uint16_t fl = usb_proto_build(USB_PORT_CAN, CAN_TYPE_RX_EVENT, payload, 3U, buf);
-        (void)usb_dev_winusb_send(buf, fl);
+
+        uint8_t cfg_port = can_cfg_get()->port_mask;    // 读配置的port位图
+        // 目前只转发给USB端口,其它端口还没开发, 暂时不实现
+        if (usb_dev_winusb_get_rx_sem()) {          // USB驱动已初始化, 才允许转发
+            if (cfg_port & PROTO_PORT_USB_MASK) {
+                uint8_t buf[USB_PROTO_FRAME_MAX];
+                uint16_t fl = usb_proto_build(PROTO_PORT_CAN_MASK, CAN_TYPE_RX_EVENT, payload, 3U, buf);
+                (void)usb_dev_winusb_send(buf, fl);
+            }
+        }
+        // 其它端口还没开发, 暂时不实现
     }
 }
 
@@ -126,12 +134,16 @@ static void task_can_rx_entry(void *parameter) {
 
             // usb_proto_build 组帧
             uint16_t plen = (uint16_t)(6U + data_len);
-            uint16_t fl = usb_proto_build(USB_PORT_CAN, CAN_TYPE_RX_DATA, payload, plen, frame);
-
-            // 发到 USB IN
-            if (fl > 0U) {
-                usb_dev_winusb_send(frame, fl);
+            uint8_t cfg_port = can_cfg_get()->port_mask;    // 读配置的port位图
+            
+            // 目前只转发给USB端口,其它端口还没开发, 暂时不实现
+            if (cfg_port & PROTO_PORT_USB_MASK) {
+                uint16_t fl = usb_proto_build(PROTO_PORT_CAN_MASK, CAN_TYPE_RX_DATA, payload, plen, frame);
+                if (fl > 0U) {
+                    usb_dev_winusb_send(frame, fl);
+                }
             }
+            // 其它端口还没开发, 暂时不实现
         }
        
     }

@@ -82,6 +82,7 @@ typedef struct __attribute__((packed)) {
     uint8_t             filter_count;           // 实际启用条目数（<=CAN_FILTER_MAX） 
     uint8_t             work_mode;              // 0=Normal 1=Silent 2=ILB 3=ELB
     uint8_t             can_encrypt_enable;     // 配置 CAN 数据是否加解密
+    uint8_t             port_mask;              // 配置 CAN 接收数据转发端口
 
     uint16_t            crc;
 } can_cfg_t;
