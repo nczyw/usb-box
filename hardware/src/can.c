@@ -148,6 +148,9 @@ void can_cfg_load(void) {
 }
 
 int32_t can_cfg_save(void) {
+    can_cfg_t existing;
+    int32_t  ret;
+
     // 强制重设头部 (不管之前是什么, 保证正确)
     g_can_cfg.magic    = CAN_EEPROM_MAGIC;
     g_can_cfg.version  = CAN_EEPROM_VERSION;
@@ -159,9 +162,20 @@ int32_t can_cfg_save(void) {
         (uint32_t)(sizeof(g_can_cfg) - sizeof(uint16_t))
     );
 
-    // 写 EEPROM
-    return at24c512_wirte(CAN_EEPROM_BASE_ADDR,
-                          (const uint8_t *)&g_can_cfg, sizeof(g_can_cfg));
+    // 读比较：EEPROM 里已有完全相同的数据则跳过写入，省寿命
+    ret = at24c512_read(CAN_EEPROM_BASE_ADDR,
+                        (uint8_t *)&existing, sizeof(existing));
+    if ((ret == LL_OK) &&
+        (memcmp(&g_can_cfg, &existing, sizeof(g_can_cfg)) == 0)) {
+        return LL_OK;
+    }
+
+    // 读失败或数据不同 -> 真正写入
+    return at24c512_write(
+        CAN_EEPROM_BASE_ADDR,
+        (const uint8_t *)&g_can_cfg,
+        sizeof(g_can_cfg)
+    );
 }
 
 void can_init(void) {

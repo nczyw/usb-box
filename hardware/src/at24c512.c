@@ -1,6 +1,10 @@
 #include "at24c512.h"
 
-int32_t at24c512_wirte(uint16_t mem_addr, const uint8_t *data_buf, uint32_t data_buf_len) {
+int32_t at24c512_write(
+    uint16_t mem_addr, 
+    const uint8_t *data_buf, 
+    uint32_t data_buf_len
+) {
     int32_t  i32_ret;
     uint32_t remain;
     uint32_t page_remain;
@@ -36,7 +40,11 @@ int32_t at24c512_wirte(uint16_t mem_addr, const uint8_t *data_buf, uint32_t data
     return LL_OK;
 }
 
-int32_t at24c512_read(uint16_t mem_addr, uint8_t *data_buf, uint32_t data_buf_len) {
+int32_t at24c512_read(
+    uint16_t mem_addr, 
+    uint8_t *data_buf, 
+    uint32_t data_buf_len
+) {
     if (data_buf == NULL || data_buf_len == 0) {
         return LL_ERR_INVD_PARAM;
     }

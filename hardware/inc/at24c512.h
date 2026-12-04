@@ -9,7 +9,7 @@
 #define AT24C512_CAPACITY       (65536U)
 
 
-int32_t at24c512_wirte(
+int32_t at24c512_write(
     uint16_t        mem_addr,
     const uint8_t   *data_buf,
     uint32_t        data_buf_len

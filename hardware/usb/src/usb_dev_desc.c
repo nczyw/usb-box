@@ -349,8 +349,11 @@ void usb_desc_cfg_load(void)
 
 int32_t usb_desc_cfg_save(void)
 {
+    usb_desc_cfg_t existing;
     uint16_t crc;
+    int32_t  ret;
 
+    // 先把要写入的结构体补齐（magic/version/reserved/CRC）
     g_desc_cfg.magic    = USB_DESC_MAGIC;
     g_desc_cfg.version  = USB_DESC_VERSION;
     g_desc_cfg.reserved = 0U;
@@ -358,8 +361,20 @@ int32_t usb_desc_cfg_save(void)
                      (uint32_t)(sizeof(g_desc_cfg) - sizeof(uint16_t)));
     g_desc_cfg.crc = crc;
 
-    return at24c512_wirte(USB_DESC_EEPROM_ADDR,
-                          (const uint8_t *)&g_desc_cfg, sizeof(g_desc_cfg));
+    // 读比较：EEPROM 里已有完全相同的数据则跳过写入，省寿命
+    ret = at24c512_read(USB_DESC_EEPROM_ADDR,
+                        (uint8_t *)&existing, sizeof(existing));
+    if ((ret == LL_OK) &&
+        (memcmp(&g_desc_cfg, &existing, sizeof(g_desc_cfg)) == 0)) {
+        return LL_OK;
+    }
+
+    // 读失败或数据不同 -> 真正写入
+    return at24c512_write(
+        USB_DESC_EEPROM_ADDR,
+        (const uint8_t *)&g_desc_cfg,
+        sizeof(g_desc_cfg)
+    );
 }
 
 // =============== VID / PID / 语言 ID 运行时访问 ===============
