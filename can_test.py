@@ -15,18 +15,30 @@ OUT_EP = 0x01
 IN_EP  = 0x81
 TIMEOUT = 1000
 
-# ========== 协议常量 (usb_proto.h / usb_box_proto.h) ==========
+# ========== 协议常量 (usb_box_proto.h) ==========
 # PORT 位图 (每个 bit 对应一个转发端口)
 PROTO_PORT_USB_MASK = 0x01     # bit0: 转发给 USB
 PROTO_PORT_CAN_MASK = 0x02     # bit1: 转发给 CAN
-CAN_TYPE_GET_CFG     = 0x00
-CAN_TYPE_SET_CFG     = 0x10
-CAN_TYPE_SET_ENCRYPT = 0x11
-CAN_TYPE_SET_REINIT  = 0x12   # 软件重初始化 CAN (和 USB_TYPE_CREATE_IV 同值, 靠 port 隔离)
-CAN_TYPE_TX_IV       = 0x20
-CAN_TYPE_RX_EVENT    = 0x21   # CAN→USB 错误事件
-CAN_TYPE_TX_DATA     = 0x22   # USB→CAN 透传数据 (TX_DATA 挪到 0x22, 中间插入 RX_EVENT=0x21)
-CAN_TYPE_RX_DATA     = 0x23   # CAN→USB 透传数据
+
+# CAN 专属命令 (type 0x10~0x1F, 严格单 port)
+CAN_TYPE_GET_CFG     = 0x10
+CAN_TYPE_SET_CFG     = 0x11
+CAN_TYPE_SET_ENCRYPT = 0x12
+CAN_TYPE_TX_IV       = 0x13
+CAN_TYPE_SET_REINIT  = 0x1F
+
+# CAN 主动事件 (type 0x20~0x2F, 设备→HOST 单向上报)
+CAN_TYPE_RX_EVENT    = 0x20
+
+# 透传数据 (type 0xF0~0xFF, 允许多 port)
+TYPE_TX_DATA         = 0xF0   # HOST→设备→物理端口 (旧名 TYPE_TX_DATA)
+TYPE_RX_DATA         = 0xF1   # 物理端口→设备→HOST 主动上报 (旧名 CAN_TYPE_RX_DATA)
+
+# USB 专属命令 (can_test 里用到 CREATE_IV / REBOOT)
+USB_TYPE_CREATE_IV   = 0x03
+USB_TYPE_REBOOT      = 0x0F
+
+MULTI_PORT_ADDR_BASE = 0xF0   # >= 此值的 type 允许多 port
 
 USB_ERR_OK           = 0x00
 USB_ERR_UNKNOWN_TYPE = 0x01
@@ -176,7 +188,7 @@ def parse_can_cfg(raw):
     }
 
 
-# ========== CAN_TYPE_TX_DATA 辅助 ==========
+# ========== TYPE_TX_DATA 辅助 ==========
 def build_tx_data(can_id, data, ext=False, rtr=False, fdf=False, brs=False):
     """payload 格式: ID(4B LE) + flags(1B) + data_len(1B) + data(NB)
     对应 task_usb.c L195-203 的解析"""
@@ -435,7 +447,7 @@ def main():
     print("测试 6: TX_DATA 经典 CAN 标准帧 ID=0x123 8B  [fire-and-forget]")
     print("=" * 60)
     payload = build_tx_data(0x123, bytes([1,2,3,4,5,6,7,8]), fdf=False)
-    ok = can_fire(dev, CAN_TYPE_TX_DATA, payload)
+    ok = can_fire(dev, TYPE_TX_DATA, payload)
     results.append(("TX_DATA classic", ok))
     print(f"  → {'✅ USB OUT 写入成功 (CAN 总线回码请抓分析仪)' if ok else '❌ USB OUT 写入失败'}")
 
@@ -444,7 +456,7 @@ def main():
     print("测试 7: TX_DATA CAN-FD 扩展帧 ID=0x1ABCDEF 64B  [fire-and-forget]")
     print("=" * 60)
     payload = build_tx_data(0x1ABCDEF, bytes(range(64)), ext=True, fdf=True)
-    ok = can_fire(dev, CAN_TYPE_TX_DATA, payload)
+    ok = can_fire(dev, TYPE_TX_DATA, payload)
     results.append(("TX_DATA FD ext 64B", ok))
     print(f"  → {'✅ USB OUT 写入成功' if ok else '❌ USB OUT 写入失败'}")
 
@@ -453,7 +465,7 @@ def main():
     print("测试 8: TX_DATA CAN-FD 9B (非法 DLC, 应返回 ERR_PARAM)")
     print("=" * 60)
     payload = build_tx_data(0x900, bytes([1]*9), fdf=True)
-    resp = canx(dev, CAN_TYPE_TX_DATA, payload)
+    resp = canx(dev, TYPE_TX_DATA, payload)
     ack = ack_byte(resp)
     print(f"  {show_resp(resp)}")
     ok = (ack == USB_ERR_PARAM)
@@ -465,7 +477,7 @@ def main():
     print("测试 9: TX_DATA 经典 CAN 9B (超 8B 上限, 应 ERR_PARAM)")
     print("=" * 60)
     payload = build_tx_data(0x901, bytes([1]*9), fdf=False)
-    resp = canx(dev, CAN_TYPE_TX_DATA, payload)
+    resp = canx(dev, TYPE_TX_DATA, payload)
     ack = ack_byte(resp)
     print(f"  {show_resp(resp)}")
     ok = (ack == USB_ERR_PARAM)
@@ -476,7 +488,7 @@ def main():
     print("\n" + "=" * 60)
     print("测试 10: TX_DATA plen=3 (<6, 应 ERR_LENGTH)")
     print("=" * 60)
-    resp = canx(dev, CAN_TYPE_TX_DATA, b'\x00\x01\x02')
+    resp = canx(dev, TYPE_TX_DATA, b'\x00\x01\x02')
     ack = ack_byte(resp)
     print(f"  {show_resp(resp)}")
     ok = (ack == USB_ERR_LENGTH)
@@ -491,7 +503,7 @@ def main():
     payload = build_tx_data(0x123, bytes([1,2,3]))[:5]   # 截断成 len(data_len)=5 但 plen=8
     # 更直接地手动构造: plen=9, 但 data_len 字段=5
     payload = struct.pack('<I', 0x123) + bytes([0, 5]) + bytes([1,2,3])
-    resp = canx(dev, CAN_TYPE_TX_DATA, payload)
+    resp = canx(dev, TYPE_TX_DATA, payload)
     ack = ack_byte(resp)
     print(f"  plen={len(payload)}, data_len字段=5, 实际data=3B")
     print(f"  {show_resp(resp)}")
@@ -515,7 +527,7 @@ def main():
     print("测试 13: USB CREATE_IV + CAN TX_IV  [fire-and-forget]")
     print("=" * 60)
     # 先确认 USB port 的 CREATE_IV 还正常回 ACK
-    tx_create = build_frame(PROTO_PORT_USB_MASK, 0x12, b'')   # port=bit0, USB_TYPE_CREATE_IV
+    tx_create = build_frame(PROTO_PORT_USB_MASK, USB_TYPE_CREATE_IV, b'')   # port=bit0, USB_TYPE_CREATE_IV
     try:
         dev.write(OUT_EP, tx_create, TIMEOUT)
         time.sleep(0.05)
@@ -624,7 +636,7 @@ def main():
         results.append(("SET_CFG EEPROM 写入验证", False))
 
     # ---- 15. 加密传输序列: CREATE_IV → TX_IV → SET_ENCRYPT=1 → 3 轮 × 3 种 CAN 包 ----
-    # 固件侧: handle_can(CAN_TYPE_TX_DATA) 中 can_cfg_get_encrypt()==1 时
+    # 固件侧: handle_can(TYPE_TX_DATA) 中 can_cfg_get_encrypt()==1 时
     #         调 aes_encrypt_decrypt(payload+6, tx.au8Data, AES_EX_DIR_ENCRYPT, data_len)
     # 本测试只 fire-and-forget TX_DATA (固件 (void)can_tx 不回 USB ACK),
     # 记录明文 payload 供 CAN 分析仪抓密文后对照解密验证.
@@ -644,7 +656,7 @@ def main():
 
     # Step 2: USB port CREATE_IV —— 固件用 TRNG 生成 AES IV 存 RAM
     _drain_in(dev)
-    tx_create = build_frame(PROTO_PORT_USB_MASK, 0x12, b'')   # port=bit0, USB_TYPE_CREATE_IV=0x12
+    tx_create = build_frame(PROTO_PORT_USB_MASK, USB_TYPE_CREATE_IV, b'')   # port=bit0, USB_TYPE_CREATE_IV
     try:
         dev.write(OUT_EP, tx_create, TIMEOUT)
         time.sleep(0.05)
@@ -686,7 +698,7 @@ def main():
         id_bytes = struct.pack('<I', cid)
         flags = (ide & 0x01) | ((rtr & 0x01) << 1) | ((fdf & 0x01) << 2) | ((brs & 0x01) << 3)
         tx_payload = id_bytes + bytes([flags, len(pt)]) + pt
-        ok = can_fire(dev, CAN_TYPE_TX_DATA, tx_payload)
+        ok = can_fire(dev, TYPE_TX_DATA, tx_payload)
         tx_ok_all = tx_ok_all and ok
         tag = f"ID=0x{cid:03X} {label:30s}"
         print(f"    {'✅' if ok else '❌'} {tag}  plain=\"{s}\"  ({len(pt)}B)")

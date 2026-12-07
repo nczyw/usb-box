@@ -17,14 +17,20 @@ OUT_EP = 0x01
 IN_EP  = 0x81
 TIMEOUT = 1000
 
-# ========== 协议常量 (usb_proto.h / usb_box_proto.h) ==========
+# ========== 协议常量 (usb_box_proto.h) ==========
 # PORT 位图
 PROTO_PORT_USB_MASK = 0x01     # bit0: 转发给 USB (handle_usb)
+
+# USB 专属命令 (type 0x00~0x0F)
 USB_TYPE_GET_INFO     = 0x00
-USB_TYPE_SET_DESC_CFG = 0x10
-USB_TYPE_RESET        = 0x11
-USB_TYPE_CREATE_IV    = 0x12
-USB_TYPE_SET_AES_KEY  = 0x13
+USB_TYPE_SET_DESC_CFG = 0x01
+USB_TYPE_SET_AES_KEY  = 0x02
+USB_TYPE_CREATE_IV    = 0x03
+USB_TYPE_FLASH_READ   = 0x04
+USB_TYPE_FLASH_WRITE  = 0x05
+USB_TYPE_REBOOT       = 0x0F   # 旧名 RESET, 改名为 REBOOT
+
+MULTI_PORT_ADDR_BASE  = 0xF0   # >= 此值的 type 允许多 port
 
 USB_ERR_OK           = 0x00
 USB_ERR_UNKNOWN_TYPE = 0x01
@@ -268,8 +274,8 @@ def main():
 
     # ---- RESET ONLY ----
     if args.reset_only:
-        print("\n发 RESET (type=0x11)...")
-        usbx_fire(dev, USB_TYPE_RESET)
+        print("\n发 REBOOT (type=0x0F)...")
+        usbx_fire(dev, USB_TYPE_REBOOT)
         close_dev(dev)
         print("✅ 复位命令已发送, 等待重枚举...")
         return
@@ -398,9 +404,9 @@ def main():
         if ok_fire:
             time.sleep(3.0)
 
-            # 发 RESET 让 EEPROM 新配置生效
-            print(f"\n  发 RESET (type=0x11)...")
-            usbx_fire(dev, USB_TYPE_RESET)
+            # 发 REBOOT 让 EEPROM 新配置生效
+            print(f"\n  发 REBOOT (type=0x0F)...")
+            usbx_fire(dev, USB_TYPE_REBOOT)
             close_dev(dev)
             print(f"  ✅ 复位已发送, 等待重枚举...")
 

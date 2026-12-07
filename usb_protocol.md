@@ -1,4 +1,4 @@
-﻿# Rayyi MultiLink USB-Box — USB 协议
+# Rayyi MultiLink USB-Box — USB 协议
 
 > **USB**: VID=`0x2E88` PID=`0x574A` · OUT=`0x01` · IN=`0x81`
 
@@ -9,8 +9,8 @@
 ``` text
 偏移  长度  字段
 0     1     magic     固定 0xAA
-1     1     port      端口位图 (bit0~bit7, 可多端口同时置位, 见 §2)
-2     1     type      命令 (见 §3)
+1     1     port      端口位图 (见 §3)
+2     1     type      命令/事件/数据 (见 §3)
 3     2     len       payload 字节数, 0..256
 5     N     payload   载荷
 5+N   1     crc8      poly=0x07 init=0, 计算范围=magic..payload
@@ -86,9 +86,29 @@ def build_frame(port, typ, payload=b''):
 
 ---
 
-## 3. 端口 port (位图, 可多端口同时置位)
+## 3. type 分区 & 端口 port
 
-一个字节的 **8 个 bit 各自代表一个转发端口**, 可以同时置多个 bit 让设备把同一帧分发给多个模块。
+### 3.1 type 分区表
+
+type 字段**按值域分区**, 同一 type 值在全局唯一, 不再依赖 port 隔离语义。
+
+| type 范围 | 归属 | 方向 | 允许多 port? |
+| --- | --- | --- | --- |
+| **0x00~0x0F** | USB 专属命令 | HOST → 设备 | ❌ 严格单 port |
+| **0x10~0x1F** | CAN 专属命令 | HOST → 设备 | ❌ 严格单 port |
+| **0x20~0x2F** | CAN 主动事件 | 设备 → HOST | — 设备主动发, 不走分发 |
+| **0x30~0x3F** | (预留: LIN/RS232 事件) | | |
+| **0xF0~0xFF** | **透传数据** | 双向 | ✅ 允许多 port |
+
+`MULTI_PORT_ADDR_BASE = 0xF0`, type ≥ 此值才支持多 port 转发。
+命令类 type 带多 port mask → 固件拒绝, 返回 `USB_ERR_PARAM`。
+
+### 3.2 端口 port (位图)
+
+一个字节的 **8 个 bit 各自代表一个转发端口**。
+- **命令类 type (0x00~0x1F)**: port_mask 只能有 **1 个 bit**, 指定命令发给哪个端口
+- **透传类 type (0xF0+)**: port_mask 可以同时置多个 bit, 同一份数据广播到多个物理端口
+- **设备主动上报帧 (0x20~0x2F)**: port_mask 表示**数据来源端口** (单 bit)
 
 | bit | 值 | 宏 | 实现 |
 | --- | --- | --- | --- |
@@ -101,15 +121,13 @@ def build_frame(port, typ, payload=b''):
 | 6 | `0x40` | PROTO_PORT_SPI_MASK | 预留 |
 | 7 | `0x80` | PROTO_PORT_I2C_MASK | 预留 |
 
-**port=0** 非法 (无转发目标), 固件返回 `USB_ERR_PARAM`。  
-**同一帧多端口**: 例 `port=0x03` (=bit0|bit1) 同时交给 handle_usb 和 handle_can。  
-**命令 type 命名空间隔离**: 同一 type 值在不同 port 下含义不同 (例 type=0x12 在 USB 是 `CREATE_IV`, 在 CAN 是 `SET_REINIT`).固件**不会**把帧转发回来源端口 (防环路), 但是PC往USB发时,允许回传帧.
+**port=0** 非法, 固件返回 `USB_ERR_PARAM`。
 
 ---
 
 ## 4. ACK 错误码 (payload[0])
 
-所有命令 **成功或失败都回 ACK** (TX_DATA 成功除外, 见 §7.6)。payload 只有 1 字节:
+所有命令 **成功或失败都回 ACK** (透传 TX_DATA 成功不回, 见 §8.1)。payload 只有 1 字节:
 
 | 值 | 宏 | 含义 |
 | --- | --- | --- |
@@ -124,7 +142,9 @@ def build_frame(port, typ, payload=b''):
 
 ---
 
-## 5. USB 端口 (port_mask=0x01, bit0)
+## 5. USB 专属命令 (type 0x00~0x0F)
+
+> 命令类 type 严格单 port, port_mask 必须等于 `PROTO_PORT_USB_MASK` (0x01)。
 
 ### 5.1 GET_INFO — 读设备信息
 
@@ -138,13 +158,13 @@ def build_frame(port, typ, payload=b''):
 | 偏移 | 长度 | 字段 |
 | --- | --- | --- |
 | 0 | 4 | fw_version (U32 LE) |
-| 4 | 226 | usb_desc_cfg_t 原样拷贝 (magic/version/man/prod/sn/cfg/intf/crc) |
+| 4 | 226 | usb_desc_cfg_t 原样拷贝 |
 
 **例子** (hex):
 
 ``` text
-请求  AA 00 00 00 00 XX    (body=AA 00 00 00 00, crc8=XX)
-响应  AA 00 00 E6 00 [4B ver][226B desc] YY
+请求  AA 01 00 00 00 XX    (port=0x01, type=0x00)
+响应  AA 01 00 E6 00 [4B ver][226B desc] YY
 ```
 
 ---
@@ -153,28 +173,21 @@ def build_frame(port, typ, payload=b''):
 
 | 请求 | |
 | --- | --- |
-| type | **0x10** |
-| payload | usb_desc_cfg_t = **226B** (packed, 固件内强校验 magic=0x574A version=2) |
+| type | **0x01** |
+| payload | usb_desc_cfg_t = **226B** (packed, 强校验 magic/version) |
 
-**响应**: payload[0] = USB_ERR_OK / USB_ERR_LENGTH / USB_ERR_PARAM / USB_ERR_HW
-
-**例子**:
-
-``` text
-请求  AA 00 10 E2 00 [226B desc] XX
-响应  AA 00 10 01 00 YY    → USB_ERR_OK (0x00)
-```
+**响应**: USB_ERR_OK / USB_ERR_LENGTH / USB_ERR_PARAM / USB_ERR_HW
 
 ---
 
-### 5.3 RESET — 软件复位
+### 5.3 SET_AES_KEY — 设置 AES Key
 
 | 请求 | |
 | --- | --- |
-| type | **0x11** |
-| payload | 空 |
+| type | **0x02** |
+| payload | **16B** (AES-128 key) |
 
-**响应**: ACK 后 20ms 执行 `NVIC_SystemReset()`。PC 等 3~5s 重新枚举。
+**响应**: USB_ERR_OK / USB_ERR_PARAM
 
 ---
 
@@ -182,23 +195,54 @@ def build_frame(port, typ, payload=b''):
 
 | 请求 | |
 | --- | --- |
-| type | **0x12** |
+| type | **0x03** |
 | payload | 空 |
 
 **响应**: ACK=0x00。PC **永远看不到 IV 内容** (安全设计, 仅内部使用)。
 
 ---
 
-## 6. CAN 端口 (port_mask=0x02, bit1)
+### 5.5 FLASH_READ — 读 Flash (量产工具用)
+
+| 请求 | |
+| --- | --- |
+| type | **0x04** |
+| payload | 见量产工具协议 (略) |
+
+---
+
+### 5.6 FLASH_WRITE — 写 Flash (量产工具用)
+
+| 请求 | |
+| --- | --- |
+| type | **0x05** |
+| payload | 见量产工具协议 (略) |
+
+---
+
+### 5.7 REBOOT — 软件复位
+
+| 请求 | |
+| --- | --- |
+| type | **0x0F** |
+| payload | 空 |
+
+**响应**: ACK 后 20ms 执行 `NVIC_SystemReset()`。PC 等 3~5s 重新枚举。
+
+---
+
+## 6. CAN 专属命令 (type 0x10~0x1F)
+
+> 命令类 type 严格单 port, port_mask 必须等于 `PROTO_PORT_CAN_MASK` (0x02)。
 
 ### 6.1 GET_CFG — 读 CAN 配置
 
 | 请求 | |
 | --- | --- |
-| type | **0x00** |
+| type | **0x10** |
 | payload | 空 (len=0) |
 
-**成功 payload** = can_cfg_t 原样 = **239B**。结构体布局见 §7。  
+**成功 payload** = can_cfg_t 原样 = **239B**。结构体布局见 §9。  
 **错误**: USB_ERR_LENGTH / USB_ERR_UNKNOWN_TYPE / USB_ERR_HW
 
 ---
@@ -207,10 +251,10 @@ def build_frame(port, typ, payload=b''):
 
 | 请求 | |
 | --- | --- |
-| type | **0x10** |
+| type | **0x11** |
 | payload | can_cfg_t = **239B** |
 
-固件执行顺序: `can_cfg_check → memcpy → save EEPROM → can_reinit() (热重载 CAN 硬件)`。  
+固件执行顺序: `can_cfg_check → memcpy → save EEPROM → can_reinit()` (热重载 CAN 硬件)。  
 **错误**: USB_ERR_LENGTH / USB_ERR_PARAM (check 失败) / USB_ERR_HW (EEPROM)
 
 ---
@@ -219,51 +263,69 @@ def build_frame(port, typ, payload=b''):
 
 | 请求 | |
 | --- | --- |
-| type | **0x11** |
+| type | **0x12** |
 | payload | **1B**: 只接受 **1=开**, 其他值全部视为 **关** |
 
 **响应**: ACK。写 EEPROM 持久化。
 
 ---
 
-### 6.4 SET_REINIT — 软件重初始化 CAN
+### 6.4 TX_IV — 广播 IV 到 CAN 总线
 
 | 请求 | |
 | --- | --- |
-| type | **0x12** |
-| payload | 空 (len=0) |
-
-固件行为: `NVIC_DisableIRQ → 清 TX/RX 队列 → FCG disable CAN → CAN_Init + filter + 中断配置 → 重新开中断`。热重载波特率/过滤器。  
-**错误**: USB_ERR_LENGTH (payload≠0)  
-**成功**: USB_ERR_OK (ACK 立即返回, reinit 同步完成后回到循环)
-
-> ⚠️ **与 USB 端口的 `CREATE_IV` 同值 (type=0x12)**, 靠 port_mask bit1 隔离。
-
----
-
-### 6.5 TX_IV — 广播 IV 到 CAN 总线
-
-| 请求 | |
-| --- | --- |
-| type | **0x20** |
+| type | **0x13** |
 | payload | 空 |
 
-固件行为: `get_aes_iv() → NULL 则返回 USB_ERR_NO_IV`; 否则组 CAN FD 帧:
-
-- ID=0x7FF 标准帧, FDF=1, DLC=10 (16B), 数据=IV[16]
-
-**响应**: USB_ERR_OK / USB_ERR_NO_IV / USB_ERR_HW / USB_ERR_LENGTH
+固件行为: `get_aes_iv() → NULL 则返回 USB_ERR_NO_IV`; 否则组 CAN FD 帧 (ID=0x7FF, FDF=1, DLC=10, 数据=IV[16])。
 
 **安全流程**: PC 先 CREATE_IV → 再 TX_IV → 网关自动广播给总线上所有从机。**IV 永远不出现在 USB payload 里**。
 
 ---
 
-### 6.6 TX_DATA — PC→CAN 透传
+### 6.5 SET_REINIT — 软件重初始化 CAN
 
 | 请求 | |
 | --- | --- |
-| type | **0x22** |
-| payload | 见下, 总长 6 + data_len |
+| type | **0x1F** |
+| payload | 空 (len=0) |
+
+固件行为: `NVIC_DisableIRQ → 清 TX/RX 队列 → FCG disable CAN → CAN_Init + filter + 中断配置 → 重新开中断`。热重载波特率/过滤器。
+
+---
+
+## 7. CAN 主动事件 (type 0x20~0x2F)
+
+> **设备 → HOST 单向上报**, 不由 HOST 请求触发。固件 CAN 错误中断 / CAN RX 中断里主动组帧、主动发送。  
+> port_mask 表示**数据来源端口** (单 bit, 例 `PROTO_PORT_CAN_MASK` = 0x02)。
+
+### 7.1 RX_EVENT — CAN 错误事件
+
+| 方向 | 设备 → HOST |
+| --- | --- |
+| type | **0x20** |
+| payload | **3B**: `[err, cnt_lo, cnt_hi]` |
+
+| payload 偏移 | 长度 | 字段 |
+| --- | --- | --- |
+| 0 | 1 | err: 错误类型 (0x01=Bit 0x02=Form 0x03=Stuff 0x04=ACK 0x05=CRC 0xFF=BusOff) |
+| 1 | 2 | cnt LE: 自上次上报以来累计错误计数 |
+
+---
+
+## 8. 透传数据 (type 0xF0~0xFF, 允许多 port)
+
+> **双向**: HOST 发 `TYPE_TX_DATA` → 设备按 port_mask 广播到多个物理端口;  
+> 设备物理端口收到数据 → 主动发 `TYPE_RX_DATA` 上报给 HOST。  
+> `MULTI_PORT_ADDR_BASE = 0xF0`, 命令类 type 带多 port mask 会被固件拒绝。
+
+### 8.1 TYPE_TX_DATA — HOST→设备→物理端口
+
+| 请求 | |
+| --- | --- |
+| type | **0xF0** |
+| port_mask | 可以多 bit, 同一份 payload 广播到每个置位的物理端口 |
+| payload | 总长 `6 + data_len` |
 
 | 偏移 | 长度 | 字段 |
 | --- | --- | --- |
@@ -272,42 +334,27 @@ def build_frame(port, typ, payload=b''):
 | 5 | 1 | data_len (0..64, 经典 CAN ≤ 8) |
 | 6 | data_len | 数据 |
 
-**错误**: USB_ERR_LENGTH / USB_ERR_PARAM / USB_ERR_HW  
+**错误**: USB_ERR_LENGTH / USB_ERR_PARAM / USB_ERR_NOT_IMPL (port_mask 里有未实现的端口)  
 **成功**: **不回 ACK** (总线透传, PC 不需要确认)
 
-加密路径: `can_encrypt_enable=1` 时 AES-CTR 加密 payload 数据段后再发 CAN。
+加密路径: `can_encrypt_enable=1` 时 AES-CTR 加密 data 段后再发 CAN。
 
-**例子** — 发标准帧 ID=0x123, 8B 数据:
+**例子** — 发标准帧 ID=0x123, 8B 数据到 CAN:
 
 ``` text
-请求  AA 02 22 0E 00 23 01 00 00 00 08 01 02 03 04 05 06 07 08 XX
-      port=0x02 type=0x22 len=0x000E
+请求  AA 02 F0 0E 00 23 01 00 00 00 00 08 01 02 03 04 05 06 07 08 XX
+      port=0x02 type=0xF0 len=0x000E
       payload = [23 01 00 00](id=0x123 LE) [00](flags=std) [08](len) [01..08](data)
 ```
 
 ---
 
-### 6.7 RX_EVENT — CAN→PC 错误事件上送
+### 8.2 TYPE_RX_DATA — 物理端口→设备→HOST (主动上报)
 
-| 方向 | |
+| 方向 | 设备 → HOST |
 | --- | --- |
-| type | **0x21** |
-| payload | **3B**: `[err, cnt_lo, cnt_hi]` |
-
-| payload 偏移 | 长度 | 字段 |
-| --- | --- | --- |
-| 0 | 1 | err: 错误类型 (0x01=Bit 0x02=Form 0x03=Stuff 0x04=ACK 0x05=CRC 0xFF=BusOff) |
-| 1 | 2 | cnt LE: 自上次上报以来累计错误计数 |
-
-**无请求**, 固件 CAN 错误中断里组帧上送。PC 应持续读 IN 端点。
-
----
-
-### 6.8 RX_DATA — CAN→PC 数据透传
-
-| 方向 | |
-| --- | --- |
-| type | **0x23** |
+| type | **0xF1** |
+| port_mask | **来源端口** (单 bit, 例 `PROTO_PORT_CAN_MASK` = 0x02) |
 | payload | 与 TX_DATA 相同: `ID(4) + flags(1) + data_len(1) + data(N)` |
 
 **无请求**, 固件 CAN RX 中断里组帧上送。PC 应持续读 IN 端点。  
@@ -315,16 +362,16 @@ def build_frame(port, typ, payload=b''):
 
 ---
 
-## 7. can_cfg_t 布局 (239B, packed)
+## 9. can_cfg_t 布局 (239B, packed)
 
 | 偏移 | 长度 | 字段 | 说明 |
 | --- | --- | --- | --- |
 | 0 | 2 | magic | = 0x4341 ('C''A') |
 | 2 | 1 | version | = 0x01 |
 | 3 | 1 | reserved | = 0 |
-| 4 | 192 | filter[16] | 每条 12B (见 §7.1) |
-| 196 | 16 | classic | 经典 CAN 仲裁段波特率 (见 §7.2) |
-| 212 | 20 | fd | CAN-FD 配置 (见 §7.3) |
+| 4 | 192 | filter[16] | 每条 12B (见 §9.1) |
+| 196 | 16 | classic | 经典 CAN 仲裁段波特率 (见 §9.2) |
+| 212 | 20 | fd | CAN-FD 配置 (见 §9.3) |
 | 232 | 1 | can_clk_src | CLK_CANCLK_* 枚举, 默认 DIV2=1 |
 | 233 | 1 | filter_count | 启用的 filter 数 (0..16) |
 | 234 | 1 | work_mode | 0=Normal 1=Silent 2=ILB 3=ELB |
@@ -336,7 +383,7 @@ def build_frame(port, typ, payload=b''):
 
 | 偏移 | 长度 | 字段 |
 | --- | --- | --- |
-| 4 | id | |
+| 0 | 4 | id |
 | 4 | 4 | mask (bit=1 忽略, bit=0 必须匹配) |
 | 8 | 1 | id_type: 0=标准帧 1=扩展帧 2=双匹配 |
 | 9 | 3 | rfu (写 0) |
@@ -364,7 +411,7 @@ def build_frame(port, typ, payload=b''):
 
 ---
 
-## 8. 默认值 (固件 can_cfg_default)
+## 10. 默认值 (固件 can_cfg_default)
 
 | 字段 | 值 |
 | --- | --- |
@@ -377,7 +424,7 @@ def build_frame(port, typ, payload=b''):
 
 ---
 
-## 9. EEPROM 分区
+## 11. EEPROM 分区
 
 | 地址 | 大小 | 内容 |
 | --- | --- | --- |

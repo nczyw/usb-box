@@ -138,7 +138,7 @@ static void task_can_rx_entry(void *parameter) {
             
             // 目前只转发给USB端口,其它端口还没开发, 暂时不实现
             if (cfg_port & PROTO_PORT_USB_MASK) {
-                uint16_t fl = usb_proto_build(PROTO_PORT_CAN_MASK, CAN_TYPE_RX_DATA, payload, plen, frame);
+                uint16_t fl = usb_proto_build(PROTO_PORT_CAN_MASK, TYPE_RX_DATA, payload, plen, frame);
                 if (fl > 0U) {
                     usb_dev_winusb_send(frame, fl);
                 }

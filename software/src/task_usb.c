@@ -18,6 +18,7 @@ usb_core_instance usb_dev;
 
 static void task_usb_rx_entry(void *parameter);
 static void usb_reply_ack(uint8_t port, uint8_t type, usb_err_t err);
+static void handle_forward_data(const uint8_t *frame);
 static void handle_can(const uint8_t *frame);
 static void handle_usb(const uint8_t *frame);
 
@@ -95,18 +96,19 @@ static void task_usb_rx_entry(void *parameter) {
                 break;      // 帧不完整 
             }
             uint8_t port_mask = frame[USB_PROTO_OFFSET_PORT];
+            uint8_t type      = frame[USB_PROTO_OFFSET_TYPE];
             // 防止 port_mask 为 0时, 没有转发目标
             if (port_mask == 0U) {
                 usb_reply_ack(PROTO_PORT_USB_MASK, frame[USB_PROTO_OFFSET_TYPE], USB_ERR_PARAM);
+            } else if (type >= MULTI_PORT_ADDR_BASE){
+                handle_forward_data(frame);
+            } else if (port_mask == PROTO_PORT_USB_MASK){
+                handle_usb(frame);
+            } else if (port_mask == PROTO_PORT_CAN_MASK){
+                handle_can(frame);
             } else {
-                // 要转发给 usb吗?
-                if (port_mask & PROTO_PORT_USB_MASK) {
-                    handle_usb(frame);
-                }
-                // 要转发给 can吗?
-                if (port_mask & PROTO_PORT_CAN_MASK) {
-                    handle_can(frame);
-                }
+                // 命令类 type 却带了多 port mask -> 非法,拒绝
+                usb_reply_ack(port_mask, type, USB_ERR_PARAM); // 非法指令
             }
 
 
@@ -123,6 +125,115 @@ static void usb_reply_ack(uint8_t port, uint8_t type, usb_err_t err) {
     uint8_t buf[USB_PROTO_FRAME_MAX];
     uint16_t fl = usb_proto_build(port, type, (const uint8_t *)&err, 1U, buf);
     if (fl > 0U) usb_dev_winusb_send(buf, fl);
+}
+
+static void handle_forward_data(const uint8_t *frame) {
+    uint8_t  type      = frame[2];
+    uint16_t plen      = (uint16_t)frame[3] | ((uint16_t)frame[4] << 8);
+    uint8_t  port_mask = frame[USB_PROTO_OFFSET_PORT];
+    const uint8_t *payload = frame + USB_PROTO_OFFSET_HDR;
+
+    switch (type) {
+        case TYPE_TX_DATA: {
+            // payload 合法性校验
+            if (plen < 6U) { 
+                usb_reply_ack(port_mask, type, USB_ERR_LENGTH); 
+                return; 
+            }
+            uint8_t flags    = payload[4];
+            uint8_t data_len = payload[5];
+            if (plen != (uint16_t)(6U + data_len)) { 
+                usb_reply_ack(port_mask, type, USB_ERR_LENGTH); 
+                return; 
+            }
+
+            // 按 port_mask 每个 bit 分发
+            uint8_t busy_mask = 0U;
+
+            if (port_mask & PROTO_PORT_CAN_MASK) {
+                // CAN 发送
+                uint32_t fdf = (flags & 0x04U) ? 1U : 0U;
+                int8_t dlc_val;
+                if (fdf) {
+                    if (data_len > 64U) { 
+                        usb_reply_ack(port_mask, type, USB_ERR_PARAM); 
+                        return; 
+                    }
+                    dlc_val = can_size_to_dlc(data_len);
+                } else {
+                    if (data_len > 8U) { 
+                        usb_reply_ack(port_mask, type, USB_ERR_PARAM); 
+                        return; 
+                    }
+                    dlc_val = (int8_t)data_len;
+                }
+                if (dlc_val < 0) { 
+                    usb_reply_ack(port_mask, type, USB_ERR_PARAM); 
+                    return; 
+                }
+
+                stc_can_tx_frame_t tx;
+                (void)memset(&tx, 0, sizeof(tx));
+                tx.u32ID = (uint32_t)payload[0]
+                         | ((uint32_t)payload[1] << 8)
+                         | ((uint32_t)payload[2] << 16)
+                         | ((uint32_t)payload[3] << 24);
+                tx.IDE = (flags & 0x01U) ? 1U : 0U;
+                tx.RTR = (flags & 0x02U) ? 1U : 0U;
+                tx.FDF = fdf;
+                tx.BRS = (flags & 0x08U) ? 1U : 0U;
+                tx.DLC = (uint32_t)dlc_val;
+
+                if (can_cfg_get_encrypt()) {
+                    aes_encrypt_decrypt(payload + 6, tx.au8Data, AES_EX_DIR_ENCRYPT, data_len);
+                } else {
+                    (void)memcpy(tx.au8Data, payload + 6, data_len);
+                }
+                (void)can_tx(&tx);
+                busy_mask |= PROTO_PORT_CAN_MASK;
+            }
+
+            if (port_mask & PROTO_PORT_RS232_1_MASK) {
+                // TODO: RS232_1 透传发送
+                busy_mask |= PROTO_PORT_RS232_1_MASK;
+            }
+
+            if (port_mask & PROTO_PORT_RS232_2_MASK) {
+                // TODO: RS232_2 透传发送
+                busy_mask |= PROTO_PORT_RS232_2_MASK;
+            }
+
+            if (port_mask & PROTO_PORT_RS485_MASK) {
+                // TODO: RS485 透传发送
+                busy_mask |= PROTO_PORT_RS485_MASK;
+            }
+
+            if (port_mask & PROTO_PORT_LIN_MASK) {
+                // TODO: LIN 透传发送
+                busy_mask |= PROTO_PORT_LIN_MASK;
+            }
+
+            if (port_mask & PROTO_PORT_SPI_MASK) {
+                // TODO: SPI 透传发送
+                busy_mask |= PROTO_PORT_SPI_MASK;
+            }
+
+            if (port_mask & PROTO_PORT_I2C_MASK) {
+                // TODO: I2C 透传发送
+                busy_mask |= PROTO_PORT_I2C_MASK;
+            }
+
+            // --- 有未实现的 port bit → 报错 ---
+            if (busy_mask != port_mask) {
+                usb_reply_ack(port_mask, type, USB_ERR_NOT_IMPL);
+            }
+            break;
+        }
+
+        default:
+            usb_reply_ack(port_mask, type, USB_ERR_UNKNOWN_TYPE);
+            break;
+    }
 }
 
 static void handle_can(const uint8_t *frame) {
@@ -204,7 +315,7 @@ static void handle_can(const uint8_t *frame) {
             (void)can_tx(&tx);
             break;
         }
-        case CAN_TYPE_TX_DATA: {
+        case TYPE_TX_DATA: {
             if (plen < 6U) { 
                 usb_reply_ack(PROTO_PORT_CAN_MASK, type, USB_ERR_LENGTH); 
                 return; 
@@ -293,7 +404,7 @@ static void handle_usb(const uint8_t *frame) {
             usb_reply_ack(PROTO_PORT_USB_MASK, type, err);
             break;
         }
-        case USB_TYPE_RESET: {
+        case USB_TYPE_REBOOT: {
             if (plen != 0U) { 
                 usb_reply_ack(PROTO_PORT_USB_MASK, type, USB_ERR_LENGTH); 
                 break; 

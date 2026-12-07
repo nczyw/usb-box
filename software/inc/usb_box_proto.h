@@ -23,7 +23,7 @@
 #define PROTO_PORT_SPI_MASK         (1U << 6)       // bit6: 表示转发给SPI
 #define PROTO_PORT_I2C_MASK         (1U << 7)       // bit7: 表示转发给I2C
 
-
+/*
 // 定义 PORT = USB时的 type
 #define USB_TYPE_GET_INFO           (0x00U) // 获取设备信息
 
@@ -47,19 +47,33 @@
 #define CAN_TYPE_RX_EVENT           (0x21U)     // CAN→USB 主动 notify ,报告总线问题
 #define CAN_TYPE_TX_DATA            (0x22U)     // USB→CAN 透传 数据 (如果有使能加密, 就要加密发送)
 #define CAN_TYPE_RX_DATA            (0x23U)     // CAN→USB 透传 数据 (如果有使能加密, 就要解密接收)
- 
-
-/*
-typedef enum {
-    USB_PORT_USB       = 0,
-    USB_PORT_CAN,
-    USB_PORT_RS232,
-    USB_PORT_RS485,
-    USB_PORT_LIN,
-    USB_PORT_I2C,
-    USB_PORT_SPI,
-}usb_proto_port_t;
 */
+
+// 命令只支持单个port
+//  USB 命令
+#define USB_TYPE_GET_INFO           (0x00U)     // 获取固件设备信息
+#define USB_TYPE_SET_DESC_CFG       (0x01U)     // 设置固件描述符配置
+#define USB_TYPE_SET_AES_KEY        (0x02U)     // 设置 AES Key
+#define USB_TYPE_CREATE_IV          (0x03U)     // 创建 AES-CTR IV
+#define USB_TYPE_FLASH_READ         (0x04U)     // 读 Flash 指定地址
+#define USB_TYPE_FLASH_WRITE        (0x05U)     // 写 Flash 指定地址
+#define USB_TYPE_REBOOT             (0x0FU)     // 重启设备
+
+//  CAN 命令
+#define CAN_TYPE_GET_CFG            (0x10U)     // 读 CAN配置
+#define CAN_TYPE_SET_CFG            (0x11U)     // 写 CAN配置
+#define CAN_TYPE_SET_ENCRYPT        (0x12U)     // 设置是否对CAN上的数据进行加密
+#define CAN_TYPE_TX_IV              (0x13U)     // CAN 透传 IV(传递IV时, 不加密)
+#define CAN_TYPE_SET_REINIT         (0x1FU)     // 重新初始化 CAN
+
+// CAN 事件
+#define CAN_TYPE_RX_EVENT           (0x20U)     // CAN 主动 notify ,报告总线问题
+
+
+// 数据, 允许多个port
+#define MULTI_PORT_ADDR_BASE        (0xF0U)     // 允许多个端口的起始地址
+#define TYPE_TX_DATA                (0xF0U)     // 透传数据 (如果有使能加密, 就要加密发送)
+#define TYPE_RX_DATA                (0xF1U)     // 透传数据 (如果有使能加密, 就要解密接收)
 
 // ACK 错误码 —— 所有命令响应 payload[0] 均为此枚举
 typedef enum {
