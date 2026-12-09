@@ -77,7 +77,8 @@ static void task_can_err_entry(void *parameter) {
             (uint8_t)(g_can_err_cnt & 0xFFU),
             (uint8_t)((g_can_err_cnt >> 8U) & 0xFFU),
         };
-        g_can_err = 0U;   // 清, 避免重复上报
+        g_can_err = CAN_ERR_NONE;     // 上报完成后, 清除错误码
+        g_can_err_cnt = 0U;   // 上报完成后, 清除错误计数
 
         uint8_t cfg_port = can_cfg_get()->port_mask;    // 读配置的port位图
         // 目前只转发给USB端口,其它端口还没开发, 暂时不实现

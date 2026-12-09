@@ -338,8 +338,13 @@ type 字段**按值域分区**, 同一 type 值在全局唯一, 不再依赖 por
 | 5 | 1 | data_len (0..64, 经典 CAN ≤ 8) |
 | 6 | data_len | 数据 |
 
-**错误**: USB_ERR_LENGTH / USB_ERR_PARAM / USB_ERR_NOT_IMPL (port_mask 里有未实现的端口)  
-**成功**: **不回 ACK** (总线透传, PC 不需要确认)
+**ACK 策略**: **永不回 ACK**, 完全 fire-and-forget
+- payload 非法 (plen < 6, data_len 越界, DLC 无效) → **静默丢弃**
+- port_mask 有未实现端口 → **静默丢弃**
+- port_mask=0 (无转发目标) → **静默丢弃**
+- 总线物理错误 (can_tx 超时 / BusOff) → 靠 `CAN_TYPE_RX_EVENT` (§7.1) 自然上报
+
+PC 侧靠 CAN 总线自身仲裁确认 + RX_DATA (§8.2) 回读判断发送是否成功。
 
 加密路径: `can_encrypt_enable=1` 时 AES-CTR 加密 data 段后再发 CAN。
 
