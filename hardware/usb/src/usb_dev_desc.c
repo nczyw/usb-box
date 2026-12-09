@@ -353,9 +353,10 @@ int32_t usb_desc_cfg_save(void)
     uint16_t crc;
     int32_t  ret;
 
-    // 先把要写入的结构体补齐（magic/version/reserved/CRC）
+    // 先把要写入的结构体补齐(magic/version/reserved/CRC)
     g_desc_cfg.magic    = USB_DESC_MAGIC;
     g_desc_cfg.version  = USB_DESC_VERSION;
+    uid_to_serial(g_desc_cfg.sn);   // 序列号不允许修改, 无论传什么都修改为 芯片UID
     g_desc_cfg.reserved = 0U;
     crc = desc_crc16((const uint8_t *)&g_desc_cfg,
                      (uint32_t)(sizeof(g_desc_cfg) - sizeof(uint16_t)));
