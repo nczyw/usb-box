@@ -66,8 +66,8 @@
 #define CAN_TYPE_TX_IV              (0x13U)     // CAN 透传 IV(传递IV时, 不加密)
 #define CAN_TYPE_SET_REINIT         (0x1FU)     // 重新初始化 CAN
 
-// CAN 事件
-#define CAN_TYPE_RX_EVENT           (0x20U)     // CAN 主动 notify ,报告总线问题
+// 事件帧
+#define CAN_TYPE_RX_EVENT           (0xE0U)     // CAN 主动 notify ,报告总线问题
 
 
 // 数据, 允许多个port

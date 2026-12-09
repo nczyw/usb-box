@@ -27,8 +27,8 @@ CAN_TYPE_SET_ENCRYPT = 0x12
 CAN_TYPE_TX_IV       = 0x13
 CAN_TYPE_SET_REINIT  = 0x1F
 
-# CAN 主动事件 (type 0x20~0x2F, 设备→HOST 单向上报)
-CAN_TYPE_RX_EVENT    = 0x20
+# CAN 主动事件 (type 0xE0~0xEF, 设备→HOST 单向上报)
+CAN_TYPE_RX_EVENT    = 0xE0
 
 # 透传数据 (type 0xF0~0xFF, 允许多 port)
 TYPE_TX_DATA         = 0xF0   # HOST→设备→物理端口 (旧名 TYPE_TX_DATA)

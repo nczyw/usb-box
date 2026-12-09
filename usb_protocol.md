@@ -96,8 +96,7 @@ type 字段**按值域分区**, 同一 type 值在全局唯一, 不再依赖 por
 | --- | --- | --- | --- |
 | **0x00~0x0F** | USB 专属命令 | HOST → 设备 | ❌ 严格单 port |
 | **0x10~0x1F** | CAN 专属命令 | HOST → 设备 | ❌ 严格单 port |
-| **0x20~0x2F** | CAN 主动事件 | 设备 → HOST | — 设备主动发, 不走分发 |
-| **0x30~0x3F** | (预留: LIN/RS232 事件) | | |
+| **0xE0~0xEF** | CAN 主动事件 | 设备 → HOST | — 设备主动发, 不走分发 |
 | **0xF0~0xFF** | **透传数据** | 双向 | ✅ 允许多 port |
 
 `MULTI_PORT_ADDR_BASE = 0xF0`, type ≥ 此值才支持多 port 转发。
@@ -106,9 +105,10 @@ type 字段**按值域分区**, 同一 type 值在全局唯一, 不再依赖 por
 ### 3.2 端口 port (位图)
 
 一个字节的 **8 个 bit 各自代表一个转发端口**。
+
 - **命令类 type (0x00~0x1F)**: port_mask 只能有 **1 个 bit**, 指定命令发给哪个端口
 - **透传类 type (0xF0+)**: port_mask 可以同时置多个 bit, 同一份数据广播到多个物理端口
-- **设备主动上报帧 (0x20~0x2F)**: port_mask 表示**数据来源端口** (单 bit)
+- **设备主动上报帧 (0xE0~0xEF)**: port_mask 表示**数据来源端口** (单 bit)
 
 | bit | 值 | 宏 | 实现 |
 | --- | --- | --- | --- |
@@ -294,16 +294,20 @@ type 字段**按值域分区**, 同一 type 值在全局唯一, 不再依赖 por
 
 ---
 
-## 7. CAN 主动事件 (type 0x20~0x2F)
+## 7. 事件帧 (type 0xE0~0xEF, 设备→HOST 主动上报)
 
-> **设备 → HOST 单向上报**, 不由 HOST 请求触发。固件 CAN 错误中断 / CAN RX 中断里主动组帧、主动发送。  
-> port_mask 表示**数据来源端口** (单 bit, 例 `PROTO_PORT_CAN_MASK` = 0x02)。
+> **设备 → HOST 单向上报**, 不由 HOST 请求触发。各物理端口的错误中断 / RX 中断里主动组帧、主动发送。  
+> port_mask 表示**数据来源端口** (单 bit, 例 `PROTO_PORT_CAN_MASK` = 0x02)。  
+> 0xE0~0xEF 为事件帧**总区间**, 当前只分配了 CAN:
+>
+> - **0xE0** = CAN 错误事件 (`CAN_TYPE_RX_EVENT`)
+> - 0xE1~0xEF 预留: LIN/RS232/SPI/I2C 等其他物理端口的事件上报
 
-### 7.1 RX_EVENT — CAN 错误事件
+### 7.1 CAN_TYPE_RX_EVENT — CAN 错误事件
 
 | 方向 | 设备 → HOST |
 | --- | --- |
-| type | **0x20** |
+| type | **0xE0** |
 | payload | **3B**: `[err, cnt_lo, cnt_hi]` |
 
 | payload 偏移 | 长度 | 字段 |
