@@ -75,6 +75,13 @@
 #define TYPE_TX_DATA                (0xF0U)     // 透传数据 (如果有使能加密, 就要加密发送)
 #define TYPE_RX_DATA                (0xF1U)     // 透传数据 (如果有使能加密, 就要解密接收)
 
+// ---------- 透传数据帧 payload flags 位域定义 ----------
+// 位于透传帧 payload[4], 指示该 CAN 帧的仲裁段/数据段属性
+#define CAN_FLAG_IDE                (1U << 0)   // 扩展帧标识符 (0=标准 1=扩展)
+#define CAN_FLAG_RTR                (1U << 1)   // 远程帧请求 (0=数据帧 1=远程帧)
+#define CAN_FLAG_FDF                (1U << 2)   // CAN-FD 格式 (0=经典 CAN 1=CAN-FD)
+#define CAN_FLAG_BRS                (1U << 3)   // 波特率切换 (仅 FDF=1 时有效, 0=仲裁段波特率 1=数据段波特率)
+
 // ACK 错误码 —— 所有命令响应 payload[0] 均为此枚举
 typedef enum {
     USB_ERR_OK              = 0x00,   // 成功

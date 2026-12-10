@@ -120,11 +120,12 @@ static void task_can_rx_entry(void *parameter) {
             payload[1] = (uint8_t)((stc_frame.u32ID >> 8) & 0xFFU);
             payload[2] = (uint8_t)((stc_frame.u32ID >> 16) & 0xFFU);
             payload[3] = (uint8_t)((stc_frame.u32ID >> 24) & 0xFFU);
+            // CAN 帧属性位域, 宏定义见 usb_box_proto.h CAN_FLAG_*
             payload[4] = (uint8_t)(
-                (stc_frame.IDE ? 0x01U : 0U) |
-                (stc_frame.RTR ? 0x02U : 0U) |
-                (stc_frame.FDF ? 0x04U : 0U) |
-                (stc_frame.BRS ? 0x08U : 0U)
+                (stc_frame.IDE ? CAN_FLAG_IDE : 0U) |
+                (stc_frame.RTR ? CAN_FLAG_RTR : 0U) |
+                (stc_frame.FDF ? CAN_FLAG_FDF : 0U) |
+                (stc_frame.BRS ? CAN_FLAG_BRS : 0U)
             );
             payload[5] = data_len;
             if (can_cfg_get_encrypt()) {   // 如果数据加了密,要解密

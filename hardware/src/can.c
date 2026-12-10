@@ -7,44 +7,10 @@
 #include "crc.h"
 #include <string.h>
 
-// 实际字节数 → DLC 值（CAN-FD 允许 0~64，经典 CAN 只允许 0~8）
-// -1 表示非法长度（比如 FD 帧 data_len=11，没有对应的 DLC）
-static const int8_t can_size_to_dlc_data[65] = {
-    // idx  0  1  2  3  4  5  6  7  8
-           0, 1, 2, 3, 4, 5, 6, 7, 8,
-    // idx  9 10 11
-          -1,-1,-1,
-    // idx 12
-           9,
-    // idx 13 14 15
-          -1,-1,-1,
-    // idx 16
-           10,
-    // idx 17 18 19
-          -1,-1,-1,
-    // idx 20
-           11,
-    // idx 21 22 23
-          -1,-1,-1,
-    // idx 24
-           12,
-    // idx 25..31（7 个 -1）
-          -1,-1,-1,-1,-1,-1,-1,
-    // idx 32
-           13,
-    // idx 33..47（15 个 -1）
-          -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-    // idx 48
-           14,
-    // idx 49..63（15 个 -1）
-          -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
-    // idx 64
-           15
-};
-
+// DLC 编码 → 实际字节数 (CAN 标准 + CAN-FD)
 static const uint8_t can_dlc_to_size_data[16] = {
-    0, 1, 2, 3, 4, 5, 6, 7, 8,  // DLC 0~8
-    12, 16, 20, 24, 32, 48, 64  // DLC 9~15
+    0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U,   // DLC 0~8
+    12U, 16U, 20U, 24U, 32U, 48U, 64U     // DLC 9~15 (CAN-FD)
 };
 
 stc_can_rx_frame_t can_rx_frame[CAN_RX_FRAME_NUM];
@@ -198,7 +164,14 @@ void can_reinit(void) {
 }
 
 int8_t can_size_to_dlc(uint8_t size) {
-    return can_size_to_dlc_data[size];
+    if (size > 64U) return -1;
+    // 向上取整: 找最小的 dlc 使得 can_dlc_to_size_data[dlc] >= size
+    for (uint8_t dlc = 0U; dlc < 16U; dlc++) {
+        if (can_dlc_to_size_data[dlc] >= size) {
+            return (int8_t)dlc;
+        }
+    }
+    return -1;  // 理论上不会到
 }
 
 uint8_t can_dlc_to_size(uint8_t dlc) {

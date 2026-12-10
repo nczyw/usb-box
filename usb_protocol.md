@@ -334,11 +334,20 @@ type 字段**按值域分区**, 同一 type 值在全局唯一, 不再依赖 por
 | 偏移 | 长度 | 字段 |
 | --- | --- | --- |
 | 0 | 4 | CAN ID LE (标准 11bit / 扩展 29bit) |
-| 4 | 1 | flags: bit0=IDE bit1=RTR bit2=FDF bit3=BRS |
-| 5 | 1 | data_len (0..64, 经典 CAN ≤ 8) |
+| 4 | 1 | **flags** 位域 (宏定义见 `usb_box_proto.h` `CAN_FLAG_*`) |
+| | | bit0=`CAN_FLAG_IDE`  扩展帧 (0=标准 1=扩展) |
+| | | bit1=`CAN_FLAG_RTR`  远程帧 (0=数据帧 1=远程帧, 远程帧 data 段忽略) |
+| | | bit2=`CAN_FLAG_FDF`  CAN-FD (0=经典 CAN 1=CAN-FD) |
+| | | bit3=`CAN_FLAG_BRS`  波特率切换 (仅 FDF=1 时有效) |
+| 5 | 1 | **data_len** (0..64) |
+| | | 经典 CAN: ≤ 8, 固件直接按此长度发送 |
+| | | CAN-FD: ≤ 64, 固件按 `can_size_to_dlc` **向上取整**到合法 DLC |
+| | | 例: HOST 发 9B → 固件自动 round up 到 12B payload (DLC=9) |
+| | | 合法容量: 0/1/2/3/4/5/6/7/8/12/16/20/24/32/48/64 |
 | 6 | data_len | 数据 |
 
 **ACK 策略**: **永不回 ACK**, 完全 fire-and-forget
+
 - payload 非法 (plen < 6, data_len 越界, DLC 无效) → **静默丢弃**
 - port_mask 有未实现端口 → **静默丢弃**
 - port_mask=0 (无转发目标) → **静默丢弃**

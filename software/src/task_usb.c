@@ -156,7 +156,7 @@ static void handle_forward_data(const uint8_t *frame) {
 
             if (port_mask & PROTO_PORT_CAN_MASK) {
                 // CAN 发送
-                uint32_t fdf = (flags & 0x04U) ? 1U : 0U;
+                uint32_t fdf = (flags & CAN_FLAG_FDF) ? 1U : 0U;
                 int8_t dlc_val;
                 if (fdf) {
                     if (data_len > 64U) { 
@@ -182,10 +182,10 @@ static void handle_forward_data(const uint8_t *frame) {
                          | ((uint32_t)payload[1] << 8)
                          | ((uint32_t)payload[2] << 16)
                          | ((uint32_t)payload[3] << 24);
-                tx.IDE = (flags & 0x01U) ? 1U : 0U;
-                tx.RTR = (flags & 0x02U) ? 1U : 0U;
+                tx.IDE = (flags & CAN_FLAG_IDE) ? 1U : 0U;
+                tx.RTR = (flags & CAN_FLAG_RTR) ? 1U : 0U;
                 tx.FDF = fdf;
-                tx.BRS = (flags & 0x08U) ? 1U : 0U;
+                tx.BRS = (flags & CAN_FLAG_BRS) ? 1U : 0U;
                 tx.DLC = (uint32_t)dlc_val;
 
                 if (can_cfg_get_encrypt()) {
